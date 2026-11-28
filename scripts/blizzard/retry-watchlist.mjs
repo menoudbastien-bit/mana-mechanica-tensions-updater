@@ -19,6 +19,7 @@ export async function collectWithRetries(options, {
 } = {}) {
   const {log = () => {}} = options;
   const deferred = new Set();
+  const pendingUploads = new Map();
   let pending;
   let persistentServers;
   let complete = false;
@@ -31,7 +32,7 @@ export async function collectWithRetries(options, {
     log({attempt, maxAttempts, retryMarkets: pending ? [...pending] : null});
     let failedServers;
     try {
-      const batch = await collect({...options, retryMarkets: pending, force: Boolean(options.force || pending)});
+      const batch = await collect({...options, pendingUploads, retryMarkets: pending, force: Boolean(options.force || pending)});
       if (!pending) nextCheckAt = batch.nextCheckAt;
       allAttemptsBlocked = false;
       const failed = batch.results.filter(result => !result.verifiedReadback);

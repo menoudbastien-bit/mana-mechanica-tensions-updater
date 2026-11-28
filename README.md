@@ -34,3 +34,5 @@ Les deux workflows ci-dessus sont les seuls workflows actifs. Les anciens script
 Un échec réel reste un échec et conserve les valeurs précédentes avec leur date. [Diagnostic des notifications d’échec](docs/automation-cleanup-20261122.md). Les réglages de messagerie et de notification ne sont pas modifiés.
 
 Pour une nouvelle règle, vérifier son périmètre, les sources, articles et protocoles concernés, appliquer uniquement les changements utiles et contrôler la persistance après publication. Préserver les statuts de publication et les archives.
+
+The hourly update uses the site's collection categories when advertised. Each physical house is fetched once per Blizzard feed. Category parts are bounded at 64 KiB of item data and are committed only after the full basket is present. The collector verifies the saved item IDs and category counts. Its existing 15-minute targeted retry resumes unacknowledged parts within the same run. The UTC phases remain EU :24/:28, US :32/:36, KR :43 and TW :48.

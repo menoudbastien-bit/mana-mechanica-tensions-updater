@@ -29,15 +29,21 @@ test('an item present in both source feeds is withheld rather than double counte
  const feeds=['auction','commodity'].map(kind=>({meta:{kind,at},metrics:{basket:[row]}}));
  const item=composeItems([7],feeds)[0];assert.equal(item.quantity,null);assert.deepEqual(item.warnings,['cross_feed_overlap']);
 });
-function transport({market=marketById('forever.normal.alliance.eu'),status=200,scope=market.namespace,cache=null,collectionBasket=null,collectionStatus=[],cookingPilot=null,auctionRows=[{id:1,item:{id:7},quantity:1,buyout:100}]}={}){
- let saved=null,external=0,failures=0,accessCalls=0;const requests=[];
+function transport({market=marketById('forever.normal.alliance.eu'),status=200,scope=market.namespace,cache=null,collectionBasket=null,collectionStatus=[],cookingPilot=null,failCategory=null,auctionRows=[{id:1,item:{id:7},quantity:1,buyout:100}]}={}){
+ let saved=null,external=0,failures=0,accessCalls=0;const requests=[],staged=new Map();
  const fetchFn=async(url,options={})=>{
   requests.push([String(url),options]);const u=new URL(url);
   if(u.origin==='https://mana-mechanica.com'){
-   if(u.pathname==='/api/blizzard/config'&&u.searchParams.has('readback'))return reply({market:market.id,provider:'Blizzard',basketVersion:saved.basketVersion,retrievedAt:now,states:saved.items.map(x=>({id:x.id}))});
+   if(u.pathname==='/api/blizzard/config'&&u.searchParams.has('readback'))return reply({market:market.id,provider:'Blizzard',basketVersion:saved.basketVersion,retrievedAt:now,collection:{categories:collectionBasket?.categories?.map(({id,itemIds})=>({id,itemCount:itemIds.length}))},states:saved.items.map(x=>({id:x.id}))});
    if(u.pathname==='/api/blizzard/config')return reply(u.searchParams.has('market')?{cache,cookingPilot}:{itemIds:[7,8],basketVersion:'test-basket',markets:[market],collectionStatus,collectionBasket});
    if(u.pathname==='/api/blizzard/access'){accessCalls++;return reply({accessToken:'ephemeral-test-token'});}
-   if(u.pathname==='/api/blizzard/ingest'){const body=JSON.parse(options.body);if(body.error){failures++;return reply({recordedFailure:true});}saved=body;return reply({unchanged:false,newScans:2});}
+   if(u.pathname==='/api/blizzard/ingest'){const body=JSON.parse(options.body);if(body.error){failures++;return reply({recordedFailure:true});}
+    if(body.action==='stage'){
+     if(body.category===failCategory){failCategory=null;return reply({error:'storage_transient'},503);}
+     staged.set(body.category+':'+body.part,body);
+     return reply({staged:true});
+    }
+    saved=body.action==='commit'?{...body,items:[...staged.values()].flatMap(part=>part.items)}:body;return reply({unchanged:false,newScans:2});}
    if(u.pathname==='/api/tensions')return reply({market:market.id,provider:'Blizzard',calculatedAt:now,collection:{lastCheckedAt:now},states:saved.items.map(x=>({id:x.id}))});
    throw Error('Unknown fixture path');
   }
@@ -272,4 +278,31 @@ test('scoped catch-up honors source deadlines and never forces a provider hold',
   const retry = await runBlizzardCollection({...opts(held),scope,retryMarkets:scope,slotStart});
   assert.deepEqual(retry.deferredMarkets,[market.id]);
   assert.equal(held.external,0);
+});
+
+test('a temporary category failure resumes only missing parts without downloading the house again',async()=>{
+ const categories=[{id:'materials',itemIds:[7]},{id:'consumables',itemIds:[8]}];
+ const collectionBasket={version:'expanded',itemCount:2,categories,partBytes:65536};
+ const cookingPilot={basketVersion:'expanded',itemIds:[7,8]};
+ const fixture=transport({collectionBasket,cookingPilot,failCategory:'consumables'});
+ const result=await collectWithRetries(opts(fixture),{now:()=>now,sleep:async()=>{}});
+ assert.equal(result.summary.complete,true);
+ assert.equal(fixture.external,2);
+ assert.equal(fixture.failures,1);
+ const uploads=fixture.requests.filter(([url])=>url.endsWith('/ingest')).map(([,request])=>JSON.parse(request.body));
+ assert.deepEqual(uploads.filter(body=>body.action==='stage').map(body=>body.category),['materials','consumables','consumables']);
+ assert.equal(uploads.filter(body=>body.action==='commit').length,1);
+ assert.equal(new Set(uploads.filter(body=>body.uploadId).map(body=>body.uploadId)).size,1);
+ assert.deepEqual(fixture.saved.items.map(item=>item.id),[7,8]);
+});
+
+test('category lots use byte bounds and require every item exactly once',async()=>{
+ const {buildCategoryLots}=await import('../scripts/blizzard/category-lots.mjs');
+ const items=Array.from({length:674},(_,index)=>({id:index+1,description:'é'.repeat(80)}));
+ const config={categories:[{id:'materials',itemIds:items.map(row=>row.id)}],partBytes:4096};
+ const result=buildCategoryLots(config,{market:market.id,basketVersion:'test',feeds:[],items});
+ assert(result.lots.length>1);
+ assert(result.lots.every(lot=>Buffer.byteLength(JSON.stringify(lot.items))<=config.partBytes));
+ assert.deepEqual(result.lots.flatMap(lot=>lot.items),items);
+ assert.throws(()=>buildCategoryLots({...config,categories:[{id:'materials',itemIds:[1,1]}]},{feeds:[],items}),/invalid_collection_categories/);
 });
