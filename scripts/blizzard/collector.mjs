@@ -69,12 +69,58 @@ function cachedFeed(cache,kind,ids){
 async function siteJson(path,{fetchFn,headers,method='GET',body}){
  let r;try{r=await fetchFn(SITE_URL+path,{method,redirect:'error',headers:{...headers,...body?{'Content-Type':'application/json'}:{}},...body?{body:JSON.stringify(body)}:{},signal:AbortSignal.timeout(120000)});}catch{throw new CollectionError('site_transport');}
  if(!r.ok){
-  let code;
-  try{code=(await r.json())?.error;}catch{}
-  throw new CollectionError(typeof code==='string'&&/^[a-z0-9_]{1,80}$/.test(code)?code:'site_http',r.status);
+  let response;
+  try{response=await r.json();}catch{}
+  const safe=value=>typeof value==='string'&&/^[a-z0-9_]{1,80}$/.test(value)?value:null;
+  const error=new CollectionError(safe(response?.error)??'site_http',r.status);
+  error.storageReason=safe(response?.reason);
+  error.storageStep=safe(response?.step);
+  const retryAfter=r.headers.get('retry-after');
+  if(retryAfter)error.retryAfter=Number.isFinite(Number(retryAfter))?Number(retryAfter)*1000:Date.parse(retryAfter);
+  throw error;
  }
  try{return await r.json();}catch{throw new CollectionError('site_invalid_json');}
 }
+function technicalDetails(error){
+ return {code:error?.code??'unexpected_collection_error',status:error?.status??null,
+  storageReason:error?.storageReason??null,storageStep:error?.storageStep??null};
+}
+
+async function configWithFallback(path,context,log){
+ try{return await siteJson(path,context);}
+ catch(error){
+  if(error?.status!==503)throw error;
+  const config=await siteJson(path+(path.includes('?')?'&':'?')+'basket=1',context);
+  if(!config.collectionArchive)throw error;
+  log({stage:'config_without_d1',...technicalDetails(error)});
+  return config;
+ }
+}
+
+async function commitWithShortRetries({commit,readReceipt,uploadId,market,log,now,sleep,jitter,budget}){
+ const waits=[5000,20000];
+ const start=now();
+ for(let attempt=0;;attempt++){
+  try{return {saved:await commit()};}
+  catch(error){
+   if(error?.status!==503||attempt>=waits.length||budget.remaining<=0)throw error;
+   const delay=waits[attempt]+Math.floor(jitter()*1000);
+   // Let the normal 15-minute retry handle longer service deadlines.
+   const retryAfter=error.retryAfter>1e10?error.retryAfter-now():error.retryAfter;
+   if(retryAfter>delay)throw error;
+   budget.remaining--;
+   log({market,stage:'commit_retry',attempt:attempt+1,delayMs:delay,durationMs:now()-start,...technicalDetails(error)});
+   await sleep(delay);
+   let read;
+   try{read=await readReceipt();}
+   catch(receiptError){if(receiptError?.status!==503&&receiptError?.code!=='site_transport')throw receiptError;}
+   if(read?.collection?.uploadId===uploadId){
+    return {saved:{unchanged:true,newScans:0},read,confirmedAfterError:true};
+   }
+  }
+ }
+}
+
 async function downloadFeed(market,kind,{fetchFn,token,cache,ids,now,sleep}){
  const url=apiUrl(market,kind),previous=cachedFeed(cache,kind,ids);
  const headers={Authorization:'Bearer '+token,'Cache-Control':'no-cache',Accept:'application/json'};
@@ -109,11 +155,11 @@ async function downloadFeed(market,kind,{fetchFn,token,cache,ids,now,sleep}){
  body=null;
  return {meta:{kind,status:200,at,retrievedAt:receivedAt,url,sha256,etag:response.headers.get('etag'),cacheControl:response.headers.get('cache-control'),date:response.headers.get('date'),age:response.headers.get('age'),expires:response.headers.get('expires'),sourceTimeHeader:response.headers.get('last-modified')},metrics};
 }
-export async function runBlizzardCollection({applicationToken,siteAccessToken,fetchFn=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},only,scope,slotStart,retryMarkets,force=false,pendingUploads=new Map()}={}){
+export async function runBlizzardCollection({applicationToken,siteAccessToken,fetchFn=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},only,scope,slotStart,retryMarkets,force=false,pendingUploads=new Map(),shortRetries={remaining:4},jitter=Math.random}={}){
  if(typeof applicationToken!=='string'||!/^[a-f0-9]{64}$/.test(applicationToken))throw new CollectionError('invalid_application_access');
  const headers={Authorization:'Bearer '+applicationToken,...siteAccessToken?{'OAI-Sites-Authorization':'Bearer '+siteAccessToken}:{}};
  const context={fetchFn,headers};
- const config=await siteJson('/api/blizzard/config',context),ids=config.itemIds;
+ const config=await configWithFallback('/api/blizzard/config',context,log),ids=config.itemIds;
  if(!validIds(ids)||typeof config.basketVersion!=='string')throw new CollectionError('invalid_published_basket');
  const configured=Array.isArray(config.markets)?config.markets:markets;
  let selected=configured.filter(row=>row.available&&marketById(row.id)?.physicalKey===row.physicalKey);
@@ -156,9 +202,10 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
   for(const candidate of due){
    if(stop)break;
    const market=marketById(candidate.id);
-   let activeVersion=config.basketVersion;
+   let activeVersion=config.basketVersion,stage='market_config',stageStarted=now();
+   const step=name=>{stage=name;stageStarted=now();};
    try{
-    const prior=await siteJson('/api/blizzard/config?market='+encodeURIComponent(market.id),context);
+    const prior=await configWithFallback('/api/blizzard/config?market='+encodeURIComponent(market.id),context,log);
     const scoped=prior.cookingPilot;
     const marketIds=scoped?.itemIds??ids;
     if(scoped){
@@ -176,6 +223,7 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
      pending=null;
     }
     if(!pending){
+     step('download');
      const cache=prior.cache?.basketVersion===activeVersion?prior.cache:null,feeds=[];
      for(const kind of ['auction','commodity'])feeds.push(await downloadFeed(market,kind,{fetchFn,token,cache,ids:marketIds,now,sleep}));
      const items=composeItems(marketIds,feeds),retrievedAt=now();
@@ -190,21 +238,51 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     }
     const {payload,feeds,upload}=pending;
     const {items,retrievedAt}=payload;
-    let saved;
+    const readUrl=scoped?'/api/blizzard/config?readback=1&market=':'/api/tensions?market=';
+    const readReceipt=()=>siteJson(readUrl+encodeURIComponent(market.id),context);
+    let saved,read,confirmedAfterError=false;
     if(upload){
      const {header,uploadId,lots,staged}=upload;
+     if(config.collectionArchive&&!upload.archived){
+      step('archive_save');
+      try{
+       const backup=await siteJson('/api/blizzard/archive',{...context,method:'POST',body:{...payload,action:'save',uploadId}});
+       if(backup.archived!==true)throw new CollectionError('archive_not_confirmed');
+       upload.archived=true;
+      }catch(error){
+       if(error?.status!==503&&error?.code!=='site_transport')throw error;
+       log({market:market.id,stage,archivePending:true,durationMs:now()-stageStarted,...technicalDetails(error)});
+      }
+     }
+     step('stage');
+     const stageHeader={schemaVersion:header.schemaVersion,market:header.market,basketVersion:header.basketVersion};
      for(const [index,lot] of lots.entries()){
       if(staged.has(index))continue;
-      const stageHeader={schemaVersion:header.schemaVersion,market:header.market,basketVersion:header.basketVersion};
       await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:{...stageHeader,action:'stage',uploadId,...lot}});
       staged.add(index);
      }
-     saved=await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:{...header,action:'commit',uploadId}});
+     step('commit');
+     const commit=()=>siteJson('/api/blizzard/ingest',{...context,method:'POST',body:{...header,action:'commit',uploadId,archived:upload.archived===true}});
+     if(config.collectionArchive){
+      ({saved,read,confirmedAfterError}=await commitWithShortRetries({commit,readReceipt,uploadId,market:market.id,log,now,sleep,jitter,budget:shortRetries}));
+     }else saved=await commit();
     }else{
+     step('ingest');
      saved=await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:payload});
     }
-    const readUrl=scoped?'/api/blizzard/config?readback=1&market=':'/api/tensions?market=';
-    const read=await siteJson(readUrl+encodeURIComponent(market.id),context);
+    step('readback');
+    if(!read){
+     try{read=await readReceipt();}
+     catch(error){
+      if(!config.collectionArchive||error?.status!==503||shortRetries.remaining<=0)throw error;
+      shortRetries.remaining--;
+      const delay=5000+Math.floor(jitter()*1000);
+      log({market:market.id,stage:'readback_retry',delayMs:delay,durationMs:now()-stageStarted,...technicalDetails(error)});
+      await sleep(delay);
+      read=await readReceipt();
+     }
+    }
+    if(config.collectionArchive&&upload&&read.collection?.uploadId!==upload.uploadId)throw new CollectionError('persisted_upload_verification_failed');
     if(scoped&&read.basketVersion!==activeVersion)throw new CollectionError('persisted_basket_verification_failed');
     if(read.market!==market.id||String(read.provider).toLowerCase()!=='blizzard'||!Array.isArray(read.states)||read.states.length!==marketIds.length||new Set(read.states.map(x=>x.id)).size!==marketIds.length||marketIds.some(id=>!read.states.some(x=>x.id===id)))throw new CollectionError('persisted_basket_verification_failed');
     if(upload){
@@ -216,13 +294,22 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     const checked=read.collection?.lastCheckedAt??read.calculatedAt??read.retrievedAt;
     if(!Number.isFinite(checked)||checked<retrievedAt-300000)throw new CollectionError('persisted_time_verification_failed');
     pendingUploads.delete(market.id);
-    const r={market:market.id,physicalKey:market.physicalKey,region:market.region,ruleset:market.ruleset,faction:market.faction,provider:'Blizzard',mappingStatus:market.mappingStatus,evidenceStatus:market.evidenceStatus,verifiedReadback:true,basketVersion:activeVersion,expectedItems:marketIds.length,...(upload?{categoryLots:upload.lots.length,categoryCount:new Set(upload.lots.map(lot=>lot.category)).size}:{}),pricedItems:items.filter(x=>x.status==='OK').length,unpricedListings:items.filter(x=>x.status==='SANS_PRIX').length,notListed:items.filter(x=>x.warnings.includes('not_listed_in_snapshot')).length,crossFeedConflicts:items.filter(x=>x.warnings.includes('cross_feed_overlap')).length,untrackedConflictFeeds:feeds.filter(f=>f.metrics.ignoredUntrackedConflict).map(f=>f.meta.kind),sourceTimes:feeds.map(x=>({kind:x.meta.kind,at:x.meta.at,status:x.meta.status})),sameSourceTime:feeds[0].meta.at===feeds[1].meta.at,newSnapshot:saved.unchanged!==true,newScans:saved.newScans??null,unchanged:saved.unchanged===true};results.push(r);log(r);
+    if(config.collectionArchive){
+     step('archive_replay');
+     try{
+      const replay=await siteJson('/api/blizzard/archive',{...context,method:'POST',body:{action:'replay',market:market.id}});
+      if(replay.replayed||replay.expired)log({market:market.id,stage,replayed:replay.replayed,inserted:replay.inserted,expired:replay.expired,durationMs:now()-stageStarted});
+     }catch(error){
+      log({market:market.id,stage,archivePending:true,durationMs:now()-stageStarted,...technicalDetails(error)});
+     }
+    }
+    const r={market:market.id,physicalKey:market.physicalKey,region:market.region,ruleset:market.ruleset,faction:market.faction,provider:'Blizzard',mappingStatus:market.mappingStatus,evidenceStatus:market.evidenceStatus,verifiedReadback:true,...(config.collectionArchive?{archiveSaved:upload?.archived===true}:{}),...(confirmedAfterError?{confirmedAfterError:true}:{}),basketVersion:activeVersion,expectedItems:marketIds.length,...(upload?{categoryLots:upload.lots.length,categoryCount:new Set(upload.lots.map(lot=>lot.category)).size}:{}),pricedItems:items.filter(x=>x.status==='OK').length,unpricedListings:items.filter(x=>x.status==='SANS_PRIX').length,notListed:items.filter(x=>x.warnings.includes('not_listed_in_snapshot')).length,crossFeedConflicts:items.filter(x=>x.warnings.includes('cross_feed_overlap')).length,untrackedConflictFeeds:feeds.filter(f=>f.metrics.ignoredUntrackedConflict).map(f=>f.meta.kind),sourceTimes:feeds.map(x=>({kind:x.meta.kind,at:x.meta.at,status:x.meta.status})),sameSourceTime:feeds[0].meta.at===feeds[1].meta.at,newSnapshot:saved.unchanged!==true,newScans:saved.newScans??null,unchanged:saved.unchanged===true};results.push(r);log(r);
    }catch(error){
     const e=error instanceof CollectionError?error:new CollectionError('unexpected_collection_error');
     const upload=pendingUploads.get(market.id)?.upload;
     if(e.code==='incomplete_collection_upload')upload?.staged.clear();
     else if(e.status>=400&&e.status<500&&e.status!==429)pendingUploads.delete(market.id);
-    const r={market:market.id,physicalKey:market.physicalKey,region:market.region,ruleset:market.ruleset,faction:market.faction,verifiedReadback:false,code:e.code,status:e.status,feed:e.feed,retryAt:e.retryAt};results.push(r);log(r);
+    const r={market:market.id,physicalKey:market.physicalKey,region:market.region,ruleset:market.ruleset,faction:market.faction,verifiedReadback:false,stage,durationMs:now()-stageStarted,...technicalDetails(e),feed:e.feed,retryAt:e.retryAt};results.push(r);log(r);
     if([401,403].includes(e.status))stop=true;
     try{await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:{schemaVersion:1,market:market.id,houseId:market.houseId,region:market.region,namespace:market.namespace,basketVersion:activeVersion,retrievedAt:now(),error:{code:e.code,status:e.status,feed:e.feed,...Number.isSafeInteger(e.retryAt)&&e.retryAt>=now()?{retryAt:e.retryAt}:{}}}});}catch{}
     if(e.status===429)stop=true;

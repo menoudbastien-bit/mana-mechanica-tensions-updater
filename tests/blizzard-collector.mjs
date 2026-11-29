@@ -29,13 +29,18 @@ test('an item present in both source feeds is withheld rather than double counte
  const feeds=['auction','commodity'].map(kind=>({meta:{kind,at},metrics:{basket:[row]}}));
  const item=composeItems([7],feeds)[0];assert.equal(item.quantity,null);assert.deepEqual(item.warnings,['cross_feed_overlap']);
 });
-function transport({market=marketById('forever.normal.alliance.eu'),status=200,scope=market.namespace,cache=null,collectionBasket=null,collectionStatus=[],cookingPilot=null,failCategory=null,auctionRows=[{id:1,item:{id:7},quantity:1,buyout:100}]}={}){
+function transport({market=marketById('forever.normal.alliance.eu'),status=200,scope=market.namespace,cache=null,collectionBasket=null,collectionStatus=[],cookingPilot=null,failCategory=null,collectionArchive=false,commitFailures=0,commitBeforeError=false,archiveFailure=false,auctionRows=[{id:1,item:{id:7},quantity:1,buyout:100}]}={}){
  let saved=null,external=0,failures=0,accessCalls=0;const requests=[],staged=new Map();
  const fetchFn=async(url,options={})=>{
   requests.push([String(url),options]);const u=new URL(url);
   if(u.origin==='https://mana-mechanica.com'){
-   if(u.pathname==='/api/blizzard/config'&&u.searchParams.has('readback'))return reply({market:market.id,provider:'Blizzard',basketVersion:saved.basketVersion,retrievedAt:now,collection:{categories:collectionBasket?.categories?.map(({id,itemIds})=>({id,itemCount:itemIds.length}))},states:saved.items.map(x=>({id:x.id}))});
-   if(u.pathname==='/api/blizzard/config')return reply(u.searchParams.has('market')?{cache,cookingPilot}:{itemIds:[7,8],basketVersion:'test-basket',markets:[market],collectionStatus,collectionBasket});
+   if(u.pathname==='/api/blizzard/config'&&u.searchParams.has('readback'))return reply({market:market.id,provider:'Blizzard',basketVersion:saved?.basketVersion,retrievedAt:now,collection:{uploadId:saved?.uploadId,categories:collectionBasket?.categories?.map(({id,itemIds})=>({id,itemCount:itemIds.length}))},states:saved?.items.map(x=>({id:x.id}))??[]});
+   if(u.pathname==='/api/blizzard/config')return reply(u.searchParams.has('market')?{cache,cookingPilot}:{itemIds:[7,8],basketVersion:'test-basket',markets:[market],collectionStatus,collectionBasket,collectionArchive});
+   if(u.pathname==='/api/blizzard/archive'){
+    const body=JSON.parse(options.body);
+    if(body.action==='save')return archiveFailure?reply({error:'archive_unavailable'},503):reply({archived:true});
+    return reply({replayed:0,inserted:0,expired:0});
+   }
    if(u.pathname==='/api/blizzard/access'){accessCalls++;return reply({accessToken:'ephemeral-test-token'});}
    if(u.pathname==='/api/blizzard/ingest'){const body=JSON.parse(options.body);if(body.error){failures++;return reply({recordedFailure:true});}
     if(body.action==='stage'){
@@ -43,7 +48,14 @@ function transport({market=marketById('forever.normal.alliance.eu'),status=200,s
      staged.set(body.category+':'+body.part,body);
      return reply({staged:true});
     }
-    saved=body.action==='commit'?{...body,items:[...staged.values()].flatMap(part=>part.items)}:body;return reply({unchanged:false,newScans:2});}
+    const value=body.action==='commit'?{...body,items:[...staged.values()].flatMap(part=>part.items)}:body;
+    if(body.action==='commit'&&commitFailures>0){
+     commitFailures--;
+     if(commitBeforeError)saved=value;
+     return reply({error:'storage_transient',reason:'timeout',step:'write_transaction'},503);
+    }
+    saved=value;
+    return reply({unchanged:false,newScans:2});}
    if(u.pathname==='/api/tensions')return reply({market:market.id,provider:'Blizzard',calculatedAt:now,collection:{lastCheckedAt:now},states:saved.items.map(x=>({id:x.id}))});
    throw Error('Unknown fixture path');
   }
@@ -305,4 +317,30 @@ test('category lots use byte bounds and require every item exactly once',async()
  assert(result.lots.every(lot=>Buffer.byteLength(JSON.stringify(lot.items))<=config.partBytes));
  assert.deepEqual(result.lots.flatMap(lot=>lot.items),items);
  assert.throws(()=>buildCategoryLots({...config,categories:[{id:'materials',itemIds:[1,1]}]},{feeds:[],items}),/invalid_collection_categories/);
+});
+
+for(const commitBeforeError of [false,true]){
+ test('archives before staging and handles a commit 503 with'+(commitBeforeError?' a stored receipt':' a targeted retry'),async()=>{
+  const categories=[{id:'materials',itemIds:[7]},{id:'consumables',itemIds:[8]}];
+  const collectionBasket={version:'expanded',itemCount:2,categories,partBytes:65536};
+  const cookingPilot={basketVersion:'expanded',itemIds:[7,8]};
+  const f=transport({collectionBasket,cookingPilot,collectionArchive:true,commitFailures:1,commitBeforeError});
+  const sleeps=[],events=[];
+  const r=await runBlizzardCollection({...opts(f),sleep:async ms=>sleeps.push(ms),jitter:()=>0,log:e=>events.push(e)});
+  assert.equal(r.summary.complete,true);
+  assert.deepEqual(sleeps,[5000]);
+  assert.equal(f.external,2);
+  const actions=f.requests.filter(([,request])=>request.body).map(([,request])=>JSON.parse(request.body).action).filter(Boolean);
+  assert.deepEqual(actions,commitBeforeError?['save','stage','stage','commit','replay']:['save','stage','stage','commit','commit','replay']);
+  assert.equal(Boolean(r.results[0].confirmedAfterError),commitBeforeError);
+  assert.equal(r.results[0].archiveSaved,true);
+  assert.equal(events.find(x=>x.stage==='commit_retry').storageStep,'write_transaction');
+ });
+}
+test('the D1 writer can still collect when the recovery bucket is temporarily unavailable',async()=>{
+ const collectionBasket={version:'expanded',itemCount:2,categories:[{id:'materials',itemIds:[7,8]}],partBytes:65536};
+ const f=transport({collectionBasket,cookingPilot:{basketVersion:'expanded',itemIds:[7,8]},collectionArchive:true,archiveFailure:true});
+ const r=await runBlizzardCollection(opts(f));
+ assert.equal(r.summary.complete,true);
+ assert.equal(r.results[0].archiveSaved,false);
 });
