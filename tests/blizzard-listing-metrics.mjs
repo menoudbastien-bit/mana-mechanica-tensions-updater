@@ -137,3 +137,14 @@ test('a conflict involving any tracked item fails in either order, even after an
 test('invalid listing identities after an unrelated contradiction still reject the feed', () => {
   assert.throws(() => summarizeWatchlistListings([offBasket, updatedBid, { id: 3 }], auctionOptions), { code: 'invalid_listing_identity' });
 });
+
+
+test('keeps the cheapest 160 distinct buyout levels only for selected ingredients',()=>{
+  const rows=Array.from({length:165},(_,i)=>commodity(i+1,2,165-i));
+  rows.push(commodity(200,3,1));
+  const metrics=summarizeListings(rows,{kind:'commodity',itemIds:[2589],depthIds:[2589]}).basket[0];
+  assert.deepEqual(metrics.priceLevels.slice(0,2),[[1,5],[2,2]]);
+  assert.deepEqual(metrics.priceLevels.at(-1),[160,2]);
+  assert.equal(metrics.pricedQuantity,333);
+  assert.equal(summarize(rows).basket[0].priceLevels,undefined);
+});

@@ -52,7 +52,7 @@ export function composeItems(ids,feeds){
   if(found.length!==1)return {id,feed:null,at:null,min:null,median:null,mean:null,quantity:null,auctions:null,pricedQuantity:null,status:'INDISPONIBLE',warnings:[found.length?'cross_feed_overlap':'not_listed_in_snapshot']};
   const {feed,row}=found[0];
   const priced=row.min!==null&&row.weightedMedian!==null&&row.weightedMean!==null;
-  return {id,feed:feed.meta.kind,at:feed.meta.at,min:priced?row.min:null,median:priced?row.weightedMedian:null,mean:priced?row.weightedMean:null,quantity:row.totalQuantity,auctions:row.totalAuctions,pricedQuantity:row.pricedQuantity,status:priced?'OK':'SANS_PRIX',warnings:row.warnings,meanExact:row.weightedMeanExact,medianExact:row.weightedMedianExact,quantityExact:row.totalQuantityExact,variantCount:row.variantCount};
+  return {id,feed:feed.meta.kind,at:feed.meta.at,min:priced?row.min:null,median:priced?row.weightedMedian:null,mean:priced?row.weightedMean:null,quantity:row.totalQuantity,auctions:row.totalAuctions,pricedQuantity:row.pricedQuantity,status:priced?'OK':'SANS_PRIX',warnings:row.warnings,meanExact:row.weightedMeanExact,medianExact:row.weightedMedianExact,quantityExact:row.totalQuantityExact,variantCount:row.variantCount,...(priced&&row.priceLevels?{priceLevels:row.priceLevels}:{})};
  });
 }
 function cachedFeed(cache,kind,ids){
@@ -62,7 +62,7 @@ function cachedFeed(cache,kind,ids){
  if(cache?.items?.some(row=>row.warnings?.includes('cross_feed_overlap')))return null;
  const meta=cache?.feeds?.find(x=>x.kind===kind);
  if(!meta||!Array.isArray(cache?.items))return null;
- const rows=cache.items.filter(x=>x.feed===kind).map(x=>({id:x.id,observed:true,min:x.min,weightedMedian:x.median,weightedMean:x.mean,totalQuantity:x.quantity,totalAuctions:x.auctions,pricedQuantity:x.pricedQuantity??null,warnings:x.warnings??[],weightedMeanExact:x.meanExact??null,weightedMedianExact:x.medianExact??null,totalQuantityExact:x.quantityExact??null,variantCount:x.variantCount??null}));
+ const rows=cache.items.filter(x=>x.feed===kind).map(x=>({id:x.id,observed:true,min:x.min,weightedMedian:x.median,weightedMean:x.mean,totalQuantity:x.quantity,totalAuctions:x.auctions,pricedQuantity:x.pricedQuantity??null,warnings:x.warnings??[],weightedMeanExact:x.meanExact??null,weightedMedianExact:x.medianExact??null,totalQuantityExact:x.quantityExact??null,variantCount:x.variantCount??null,priceLevels:x.priceLevels}));
  if(rows.some(x=>!ids.includes(x.id)))throw new CollectionError('cached_basket_mismatch');
  return {meta,metrics:{basket:rows}};
 }
@@ -121,7 +121,7 @@ async function commitWithShortRetries({commit,readReceipt,uploadId,market,log,no
  }
 }
 
-async function downloadFeed(market,kind,{fetchFn,token,cache,ids,now,sleep}){
+async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sleep}){
  const url=apiUrl(market,kind),previous=cachedFeed(cache,kind,ids);
  const headers={Authorization:'Bearer '+token,'Cache-Control':'no-cache',Accept:'application/json'};
  if(previous?.meta.etag)headers['If-None-Match']=previous.meta.etag;
@@ -147,7 +147,7 @@ async function downloadFeed(market,kind,{fetchFn,token,cache,ids,now,sleep}){
  const sha256=createHash('sha256').update(text).digest('hex');text=null;
  const rows=validateFeedDocument(body,market,kind,url);
  let metrics;
- try{metrics=summarizeWatchlistListings(rows,{kind,itemIds:ids});}
+ try{metrics=summarizeWatchlistListings(rows,{kind,itemIds:ids,depthIds});}
  catch(error){
   const code=error instanceof ListingMetricsError?error.code:'listing_metrics_error';
   throw new CollectionError(code,response.status,kind);
@@ -225,7 +225,7 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     if(!pending){
      step('download');
      const cache=prior.cache?.basketVersion===activeVersion?prior.cache:null,feeds=[];
-     for(const kind of ['auction','commodity'])feeds.push(await downloadFeed(market,kind,{fetchFn,token,cache,ids:marketIds,now,sleep}));
+     for(const kind of ['auction','commodity'])feeds.push(await downloadFeed(market,kind,{fetchFn,token,cache,ids:marketIds,depthIds:config.cookingIngredientIds??[],now,sleep}));
      const items=composeItems(marketIds,feeds),retrievedAt=now();
      const payload={schemaVersion:1,market:market.id,houseId:market.houseId,region:market.region,namespace:market.namespace,basketVersion:activeVersion,retrievedAt,feeds:feeds.map(x=>x.meta),items};
      let upload=null;
