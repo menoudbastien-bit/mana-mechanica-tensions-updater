@@ -1,5 +1,30 @@
 # Surveillance horaire Blizzard — Mana Mechanica
 
+## Décisions du 1er décembre 2026 pour le pilote horaire
+
+**Statut : protocole adopté, mise en service à vérifier séparément.** La cible garde les 36 marchés, leurs factions et rulesets, le panier versionné (674 objets à cette date) et l’historique existant. R2 conserve les captures en attente. D1 reçoit les observations par lots puis les rend disponibles après vérification. Un seul classeur de suivi MANA CORE rend la progression visible. Les descriptions datées plus bas documentent le fonctionnement antérieur.
+
+### Une échéance par marché, une capture vérifiée avant import
+
+1. **Collecter.** Attribuer avant le lancement une clé de créneau stable (fournisseur, région, maison physique, heure UTC prévue). Conserver les phases EU :24/:28, Amériques :32/:36, Corée :43 et Taïwan :48. Consigner séparément l’échéance, le démarrage réel, la récupération et les dates source des deux flux. Un contrôle indépendant du lancement GitHub détecte les créneaux sans démarrage ou sans capture après l’échéance de la phase. Il demande une reprise ciblée tant que le flux est accessible. Le départ principal et le secours réservent la même clé pour éviter une double collecte. Une capture ultérieure conserve ses vraies dates source.
+2. **Sauvegarder dans R2.** Conserver les indicateurs par objet dans une capture immuable liée au créneau et à sa version de contenu. Contrôler l’identité des deux flux (y compris la preuve d’un flux inchangé), la version du panier, les identifiants distincts et l’empreinte de la capture. Écrire en dernier le manifeste qui référence l’objet vérifié et les lots attendus. Sa création rend le relevé admissible à l’import. En cas d’échec R2, garder le statut « sauvegarde à reprendre ». Chaque heure dispose de sa propre référence, y compris pendant plusieurs heures de retard.
+3. **Importer et vérifier dans D1.** À réception du manifeste validé, vérifier si la capture est déjà traitée. Pour chaque lot, inscrire les observations et le reçu dans la même transaction bornée. Après un 503 ou une notification répétée, relire le reçu puis reprendre uniquement les lots manquants. Contrôler les 674 identifiants attendus pour cette version, les catégories, doublons, dates et empreintes. Une entrée explicite signale un objet sans annonce. Une entrée attendue absente bloque la consolidation.
+4. **Consolider et nettoyer.** Un reçu durable rend le relevé visible après vérification. Lors d’un rattrapage, conserver les dates d’origine et protéger le cours plus récent. Autoriser la suppression R2 seulement après relecture du reçu et confirmation que les données nécessaires pour rejouer les calculs sont conservées dans D1. Si la capture reste nécessaire, la garder jusqu’à validation des calculs. À l’approche de 48 h, signaler l’ancienneté des captures non résolues et les traiter avant la limite de conservation applicable. Le seul âge de 48 h ne déclenche aucune purge silencieuse. Consigner toute expiration imposée.
+5. **Calculer.** Déclencher les analyses sur les relevés consolidés, hors transaction d’import. Le traitement se termine sur confirmation du résultat, même après le changement d’heure. Une panne de calcul conserve le relevé disponible et reprend à la dernière partition validée. Le pilote limite l’import à un écrivain actif et donne la priorité au prochain relevé frais entre deux lots. Un échec répété suspend le relevé concerné et libère le traitement des autres marchés. Les relances ciblées à 15 minutes et le seuil existant d’alerte générale après trois tentatives restent applicables.
+
+### Un classeur de surveillance pour MANA CORE
+
+| Onglet | Contenu |
+|---|---|
+| File d’attente | Une ligne par marché et heure attendus, y compris faute de démarrage. Clé du créneau, région, ruleset, faction, identifiant de capture, dates source, dernier état atteint, dernier lot confirmé, tentatives, délai, erreur. Distinguer notamment « aucune capture reçue », « sauvegardé dans R2, D1 en attente », « consolidé » et « calcul en échec ». |
+| Bilan quotidien | Heure de Genève, attendus, sauvegardés, consolidés, repris avec succès, en attente et manquants, par marché et région. Afficher l’âge de la plus ancienne capture en attente et les durées par étape avec effectifs. Pour une journée de 24 h, 36 marchés donnent 864 créneaux attendus. |
+
+Alimenter ce classeur en arrière-plan, par mise à jour de la clé de créneau. R2 et les reçus durables permettent de le resynchroniser après une interruption de Sheets. Le classeur de surveillance reste distinct des exports éditoriaux par région ou métier.
+
+### Recette avant extension
+
+Sur Normal Horde Amériques et Normal Alliance Europe, suivre 48 créneaux par marché, soit 96 bilans attendus. Compter séparément les captures obtenues, les heures manquées et les déclenchements de secours réussis. Mesurer de la sauvegarde à la consolidation, puis la durée d’analyse. **Simuler trois heures consécutives de retard d’import sur les deux marchés.** Exiger six captures identifiables pendant l’attente, puis six consolidations aux dates source d’origine, sans doublon ni régression du cours courant. Vérifier que les captures restent récupérables pendant le retard et que le suivi Sheets peut être reconstruit. Vérifier l’accès effectif au déclenchement indépendant et à la notification du manifeste R2 avant d’annoncer le pilote actif.
+
 ## Périmètre et rupture de source
 
 La collecte courante utilise les annonces de l’API Blizzard Forever, sans reprendre les prix AHledger sous une nouvelle attribution. Le panier est découvert dans le catalogue publié : AHL446-v6, 446 ID lors de la migration du 22 novembre 2026. Les noms éditoriaux, cohortes, panels clos et dates d’entrée restent conservés.
@@ -99,7 +124,7 @@ Chaque maison disponible dans le registre Blizzard utilise le même panier de co
 
 Le collecteur vérifie la version, les identifiants et leur nombre avant de lire les deux flux de la maison. Un changement de panier invalide le cache des flux. Après écriture, il relit les identifiants et la version enregistrés ainsi que l’heure du contrôle. Le bilan par maison distingue les objets avec prix, les annonces sans prix, les objets absents des deux flux et les conflits entre flux. Les reprises ciblées à quinze minutes et le seuil d’alerte après trois tentatives restent applicables. La configuration publique indique le nombre d’objets attendu et celui enregistré par marché. Le catalogue destiné aux articles conserve son périmètre.
 
-## Reprise persistante des relevés Blizzard
+## Reprise persistante des relevés Blizzard en production au 29 novembre 2026
 
 Le collecteur enregistre avant la validation D1 une copie temporaire des indicateurs du panier dans le compartiment R2 privé du site. Chaque copie identifie le marché, les objets, la version du panier et les horodatages des deux flux Blizzard. Une validation réussie retire la copie de la file d’attente. Après une collecte réussie, le collecteur réinsère au plus deux copies encore en attente pour ce marché. Cette reprise ajoute les observations avec leurs dates source et leur date de récupération d’origine, en préservant le cours actuel et les clés de déduplication. La fenêtre de reprise est de 48 heures. Les copies périmées sont purgées lors du traitement du marché.
 
