@@ -1,5 +1,8 @@
 name: Check collection changes
 on:
+  push:
+    branches:
+      - 'review/r2-guard-pilot-tests-20261202'
   pull_request:
     paths:
       - 'scripts/blizzard/**'
