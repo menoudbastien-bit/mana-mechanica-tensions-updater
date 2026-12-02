@@ -5,6 +5,13 @@ export function buildCategoryLots(config, snapshot) {
   if (!Array.isArray(categories) || !Number.isInteger(partBytes) || partBytes < 4096 || partBytes > 65536) {
     throw Error('invalid_collection_categories');
   }
+  // Reject malformed or repeated IDs before constructing a Map: Map would
+  // silently overwrite one observation and hide an incomplete capture.
+  if (!Array.isArray(snapshot.items) || !snapshot.items.length ||
+      snapshot.items.some(row => !Number.isSafeInteger(row?.id) || row.id <= 0) ||
+      new Set(snapshot.items.map(row => row.id)).size !== snapshot.items.length) {
+    throw Error('invalid_collection_items');
+  }
   const itemsById = new Map(snapshot.items.map(row => [row.id, row]));
   const remaining = new Set(itemsById.keys());
   const categoryIds = new Set();

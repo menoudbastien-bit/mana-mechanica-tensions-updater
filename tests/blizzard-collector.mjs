@@ -29,7 +29,9 @@ test('an item present in both source feeds is withheld rather than double counte
  const feeds=['auction','commodity'].map(kind=>({meta:{kind,at},metrics:{basket:[row]}}));
  const item=composeItems([7],feeds)[0];assert.equal(item.quantity,null);assert.deepEqual(item.warnings,['cross_feed_overlap']);
 });
-function transport({market=marketById('forever.normal.alliance.eu'),status=200,scope=market.namespace,cache=null,collectionBasket=null,collectionStatus=[],cookingPilot=null,failCategory=null,collectionArchive=false,commitFailures=0,commitBeforeError=false,archiveFailure=false,auctionRows=[{id:1,item:{id:7},quantity:1,buyout:100}]}={}){
+function transport({market=marketById('forever.normal.alliance.eu'),status=200,scope=market.namespace,cache=null,collectionBasket,collectionStatus=[],cookingPilot,failCategory=null,collectionArchive=true,commitFailures=0,commitBeforeError=false,archiveFailure=false,auctionRows=[{id:1,item:{id:7},quantity:1,buyout:100}]}={}){
+ if(cookingPilot===undefined)cookingPilot={basketVersion:collectionBasket?.version??'test-basket',itemIds:[7,8]};
+ if(collectionBasket===undefined)collectionBasket={version:cookingPilot?.basketVersion??'test-basket',itemCount:cookingPilot?.itemIds.length??2,categories:[{id:'materials',itemIds:[...new Set(cookingPilot?.itemIds??[7,8])]}],partBytes:65536};
  let saved=null,external=0,failures=0,accessCalls=0;const requests=[],staged=new Map();
  const fetchFn=async(url,options={})=>{
   requests.push([String(url),options]);const u=new URL(url);
@@ -38,7 +40,15 @@ function transport({market=marketById('forever.normal.alliance.eu'),status=200,s
    if(u.pathname==='/api/blizzard/config')return reply(u.searchParams.has('market')?{cache,cookingPilot}:{itemIds:[7,8],basketVersion:'test-basket',markets:[market],collectionStatus,collectionBasket,collectionArchive});
    if(u.pathname==='/api/blizzard/archive'){
     const body=JSON.parse(options.body);
-    if(body.action==='save')return archiveFailure?reply({error:'archive_unavailable'},503):reply({archived:true});
+    if(body.action==='save'){
+     const fault=typeof archiveFailure==='function'?archiveFailure():archiveFailure;
+     if(fault==='transport')throw new Error('simulated connection loss');
+     if(fault==='invalid_json')return new Response('{invalid-json',{status:200});
+     if(fault==='unconfirmed')return reply({archived:false});
+     if(fault==='empty')return reply(null);
+     if(fault==='unauthorized')return reply({error:'archive_forbidden'},403);
+     return fault?reply({error:'archive_unavailable'},503):reply({archived:true});
+    }
     return reply({replayed:0,inserted:0,expired:0});
    }
    if(u.pathname==='/api/blizzard/access'){accessCalls++;return reply({accessToken:'ephemeral-test-token'});}
@@ -200,7 +210,7 @@ test('cooking extends the basket in one source read per feed and rejects duplica
 
 test('each available house uses the advertised basket before accepting a readback',async()=>{
  const cookingPilot={basketVersion:'test-cooking',itemIds:[7,8,21099]};
- const collectionBasket={version:cookingPilot.basketVersion,itemCount:3};
+ const collectionBasket={version:cookingPilot.basketVersion,itemCount:3,categories:[{id:'materials',itemIds:cookingPilot.itemIds}],partBytes:65536};
  for(const market of collectibleMarkets){
   const fixture=transport({market,cookingPilot,collectionBasket});
   const result=await runBlizzardCollection({...opts(fixture),only:market.id});
@@ -319,6 +329,14 @@ test('category lots use byte bounds and require every item exactly once',async()
  assert.throws(()=>buildCategoryLots({...config,categories:[{id:'materials',itemIds:[1,1]}]},{feeds:[],items}),/invalid_collection_categories/);
 });
 
+test('category lots reject duplicate payload IDs before one observation can overwrite another',async()=>{
+ const {buildCategoryLots}=await import('../scripts/blizzard/category-lots.mjs');
+ const config={categories:[{id:'materials',itemIds:[7,8]}],partBytes:4096};
+ for(const items of [[{id:7,min:100},{id:8,min:200},{id:7,min:100}],[{id:7,min:100},{id:8,min:200},{id:7,min:999}]]){
+  assert.throws(()=>buildCategoryLots(config,{market:market.id,basketVersion:'test',feeds:[],items}),/invalid_collection_items/);
+ }
+});
+
 for(const commitBeforeError of [false,true]){
  test('archives before staging and handles a commit 503 with'+(commitBeforeError?' a stored receipt':' a targeted retry'),async()=>{
   const categories=[{id:'materials',itemIds:[7]},{id:'consumables',itemIds:[8]}];
@@ -337,10 +355,104 @@ for(const commitBeforeError of [false,true]){
   assert.equal(events.find(x=>x.stage==='commit_retry').storageStep,'write_transaction');
  });
 }
-test('the D1 writer can still collect when the recovery bucket is temporarily unavailable',async()=>{
- const collectionBasket={version:'expanded',itemCount:2,categories:[{id:'materials',itemIds:[7,8]}],partBytes:65536};
- const f=transport({collectionBasket,cookingPilot:{basketVersion:'expanded',itemIds:[7,8]},collectionArchive:true,archiveFailure:true});
+const ingestBodies=fixture=>fixture.requests.filter(([url])=>new URL(url).pathname==='/api/blizzard/ingest')
+ .map(([,request])=>JSON.parse(request.body));
+const archiveBodies=fixture=>fixture.requests.filter(([url])=>new URL(url).pathname==='/api/blizzard/archive')
+ .map(([,request])=>JSON.parse(request.body));
+
+for(const [fault,code] of [[true,'archive_unavailable'],['transport','site_transport'],['invalid_json','site_invalid_json'],['unconfirmed','archive_not_confirmed'],['empty','archive_not_confirmed'],['unauthorized','archive_forbidden']]){
+ test('unconfirmed R2 backup blocks every price write and retains the capture: '+fault,async()=>{
+  const f=transport({archiveFailure:fault}),pendingUploads=new Map();
+  const r=await runBlizzardCollection({...opts(f),pendingUploads});
+  assert.equal(r.summary.complete,false);
+  assert.deepEqual(r.pendingMarkets,[market.id]);
+  assert.equal(r.results[0].verifiedReadback,false);
+  assert.equal(r.results[0].archivePending,true);
+  assert.equal(r.results[0].collectionState,'backup_pending');
+  assert.equal(r.results[0].stage,'archive_save');
+  assert.equal(r.results[0].code,code);
+  assert.equal(f.saved,null);
+  assert.equal(ingestBodies(f).filter(body=>!body.error).length,0,'no stage, commit or direct import');
+  assert.equal(f.failures,1,'failure telemetry remains separate from observations');
+  assert.deepEqual(archiveBodies(f).map(body=>body.action),['save'],'no replay after a failed backup');
+  assert.equal(f.requests.some(([url])=>new URL(url).searchParams.has('readback')),false);
+  assert.equal(pendingUploads.has(market.id),true);
+  assert.notEqual(pendingUploads.get(market.id).upload.archived,true);
+  assert.equal(pendingUploads.get(market.id).upload.staged.size,0);
+ });
+}
+
+test('the targeted retry saves the same pending capture before any price write',async()=>{
+ let archiveAttempts=0;
+ const f=transport({archiveFailure:()=>archiveAttempts++===0});
+ const delays=[],result=await collectWithRetries(opts(f),{now:()=>now,sleep:async ms=>delays.push(ms)});
+ assert.equal(result.summary.complete,true);
+ assert.equal(f.external,2,'no provider redownload while the pending capture is retained');
+ assert.deepEqual(delays,[900000]);
+ const saves=archiveBodies(f).filter(body=>body.action==='save');
+ assert.equal(saves.length,2);
+ assert.deepEqual(saves[0],saves[1]);
+ assert.equal(ingestBodies(f).filter(body=>body.action==='commit').length,1);
+ const actions=f.requests.filter(([,request])=>request.body).map(([,request])=>JSON.parse(request.body)).filter(body=>!body.error).map(body=>body.action).filter(Boolean);
+ assert.deepEqual(actions,['save','save','stage','commit','replay']);
+ assert.equal(f.saved.archived,true);
+ assert.equal(f.saved.retrievedAt,saves[0].retrievedAt);
+ assert.deepEqual(f.saved.feeds,saves[0].feeds);
+});
+
+test('a truthy pending archive flag is not accepted as a confirmed R2 backup',async()=>{
+ for(const flag of ['true',1]){
+  const f=transport({archiveFailure:true}),pendingUploads=new Map();
+  await runBlizzardCollection({...opts(f),pendingUploads});
+  pendingUploads.get(market.id).upload.archived=flag;
+  const result=await runBlizzardCollection({...opts(f),pendingUploads});
+  assert.equal(result.summary.complete,false);
+  assert.equal(result.results[0].collectionState,'backup_pending');
+  assert.equal(archiveBodies(f).filter(body=>body.action==='save').length,2,'a new confirmation was requested');
+  assert.equal(ingestBodies(f).filter(body=>!body.error).length,0);
+ }
+});
+
+for(const archiveConfig of ['disabled','missing']){
+ test('a '+archiveConfig+' archive configuration cannot silently enable D1 imports',async()=>{
+  const f=transport({collectionArchive:false});
+  const fetchFn=async(url,options)=>{
+   const response=await f.fetchFn(url,options);
+   if(archiveConfig==='missing'&&new URL(url).pathname==='/api/blizzard/config'){
+    const body=await response.json();delete body.collectionArchive;return reply(body);
+   }
+   return response;
+  };
+  const r=await runBlizzardCollection({...opts(f),fetchFn});
+  assert.equal(r.summary.complete,false);
+  assert.equal(r.results[0].code,'collection_archive_required');
+  assert.equal(f.external,0);
+  assert.equal(f.saved,null);
+  assert.equal(ingestBodies(f).filter(body=>!body.error).length,0);
+ });
+}
+
+test('legacy configurations without category lots cannot use the direct ingest bypass',async()=>{
+ const f=transport({collectionBasket:null,cookingPilot:null});
  const r=await runBlizzardCollection(opts(f));
- assert.equal(r.summary.complete,true);
- assert.equal(r.results[0].archiveSaved,false);
+ assert.equal(r.summary.complete,false);
+ assert.equal(r.results[0].code,'collection_archive_requires_category_lots');
+ assert.equal(f.external,0);
+ assert.equal(f.saved,null);
+ assert.equal(ingestBodies(f).filter(body=>!body.error).length,0);
+});
+
+test('a commit receipt for a different upload never validates the capture',async()=>{
+ const f=transport();
+ const fetchFn=async(url,options)=>{
+  const response=await f.fetchFn(url,options);
+  if(new URL(url).searchParams.has('readback')){
+   const body=await response.json();body.collection.uploadId='wrong-upload';return reply(body);
+  }
+  return response;
+ };
+ const r=await runBlizzardCollection({...opts(f),fetchFn});
+ assert.equal(r.summary.complete,false);
+ assert.equal(r.results[0].code,'persisted_upload_verification_failed');
+ assert.equal(archiveBodies(f).some(body=>body.action==='replay'),false);
 });
