@@ -215,6 +215,12 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     }
     if(config.collectionBasket && (!scoped || activeVersion!==config.collectionBasket.version ||
        marketIds.length!==config.collectionBasket.itemCount))throw new CollectionError('invalid_published_basket');
+    // The December 1 protocol makes the recovery copy a prerequisite, not
+    // an optional fallback. Legacy configurations must fail closed too.
+    step('archive_preflight');
+    if(!config.collectionArchive)throw new CollectionError('collection_archive_required');
+    if(!Array.isArray(config.collectionBasket?.categories)||!config.collectionBasket.categories.length)
+     throw new CollectionError('collection_archive_requires_category_lots');
     // A new basket must be recomputed from full source documents even when
     // the provider snapshot is unchanged; old per-item summaries are partial.
     let pending=pendingUploads.get(market.id);
@@ -243,16 +249,13 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     let saved,read,confirmedAfterError=false;
     if(upload){
      const {header,uploadId,lots,staged}=upload;
-     if(config.collectionArchive&&!upload.archived){
+     if(upload.archived!==true){
       step('archive_save');
-      try{
-       const backup=await siteJson('/api/blizzard/archive',{...context,method:'POST',body:{...payload,action:'save',uploadId}});
-       if(backup.archived!==true)throw new CollectionError('archive_not_confirmed');
-       upload.archived=true;
-      }catch(error){
-       if(error?.status!==503&&error?.code!=='site_transport')throw error;
-       log({market:market.id,stage,archivePending:true,durationMs:now()-stageStarted,...technicalDetails(error)});
-      }
+      const backup=await siteJson('/api/blizzard/archive',{...context,method:'POST',body:{...payload,action:'save',uploadId}});
+      if(backup?.archived!==true)throw new CollectionError('archive_not_confirmed');
+      // This is the existing API acknowledgement. Full manifest/hash
+      // readback and a server-side gate remain a separate protocol change.
+      upload.archived=true;
      }
      step('stage');
      const stageHeader={schemaVersion:header.schemaVersion,market:header.market,basketVersion:header.basketVersion};
@@ -263,12 +266,9 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
      }
      step('commit');
      const commit=()=>siteJson('/api/blizzard/ingest',{...context,method:'POST',body:{...header,action:'commit',uploadId,archived:upload.archived===true}});
-     if(config.collectionArchive){
-      ({saved,read,confirmedAfterError}=await commitWithShortRetries({commit,readReceipt,uploadId,market:market.id,log,now,sleep,jitter,budget:shortRetries}));
-     }else saved=await commit();
+     ({saved,read,confirmedAfterError}=await commitWithShortRetries({commit,readReceipt,uploadId,market:market.id,log,now,sleep,jitter,budget:shortRetries}));
     }else{
-     step('ingest');
-     saved=await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:payload});
+     throw new CollectionError('collection_archive_requires_category_lots');
     }
     step('readback');
     if(!read){
@@ -308,8 +308,8 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     const e=error instanceof CollectionError?error:new CollectionError('unexpected_collection_error');
     const upload=pendingUploads.get(market.id)?.upload;
     if(e.code==='incomplete_collection_upload')upload?.staged.clear();
-    else if(e.status>=400&&e.status<500&&e.status!==429)pendingUploads.delete(market.id);
-    const r={market:market.id,physicalKey:market.physicalKey,region:market.region,ruleset:market.ruleset,faction:market.faction,verifiedReadback:false,stage,durationMs:now()-stageStarted,...technicalDetails(e),feed:e.feed,retryAt:e.retryAt};results.push(r);log(r);
+    else if(stage!=='archive_save'&&e.status>=400&&e.status<500&&e.status!==429)pendingUploads.delete(market.id);
+    const r={market:market.id,physicalKey:market.physicalKey,region:market.region,ruleset:market.ruleset,faction:market.faction,verifiedReadback:false,stage,...(stage==='archive_save'?{archivePending:true,collectionState:'backup_pending'}:{}),durationMs:now()-stageStarted,...technicalDetails(e),feed:e.feed,retryAt:e.retryAt};results.push(r);log(r);
     if([401,403].includes(e.status))stop=true;
     try{await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:{schemaVersion:1,market:market.id,houseId:market.houseId,region:market.region,namespace:market.namespace,basketVersion:activeVersion,retrievedAt:now(),error:{code:e.code,status:e.status,feed:e.feed,...Number.isSafeInteger(e.retryAt)&&e.retryAt>=now()?{retryAt:e.retryAt}:{}}}});}catch{}
     if(e.status===429)stop=true;
