@@ -5,6 +5,7 @@ on:
       - 'scripts/blizzard/**'
       - 'lib/blizzard/**'
       - 'tests/blizzard-*.mjs'
+      - 'tests/protocol-model/**'
       - '.github/workflows/check-collector.yml'
       - '.github/workflows/tensions.yml'
 permissions:
@@ -18,4 +19,4 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - run: node --test tests/blizzard-collector.mjs tests/blizzard-listing-metrics.mjs
+      - run: node --test tests/blizzard-collector.mjs tests/blizzard-listing-metrics.mjs tests/blizzard-protocol-model.mjs
