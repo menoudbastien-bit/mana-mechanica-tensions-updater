@@ -92,6 +92,25 @@ test('a withheld cross-feed conflict cannot be reconstructed from a composed 304
  const sent=f.requests.find(([url])=>url.includes('api.blizzard.com'))[1].headers;
  assert.equal(sent['If-Modified-Since'],undefined);assert.equal(sent['If-None-Match'],undefined);
 });
+
+test('regional additions use the house basket for validation, category upload and receipt',async()=>{
+ const seasonal={version:'regional-winter',itemCount:3,categories:[{id:'materials',itemIds:[7,8,2604]}],partBytes:65536};
+ const baseline={version:'default',itemCount:2,categories:[{id:'materials',itemIds:[7,8]}],partBytes:65536};
+ const fixture=transport({collectionBasket:seasonal,cookingPilot:{basketVersion:seasonal.version,itemIds:[7,8,2604]}});
+ const fetchFn=async(url,options)=>{
+  const response=await fixture.fetchFn(url,options);
+  const route=new URL(url);
+  if(route.pathname!=='/api/blizzard/config'||route.searchParams.has('readback'))return response;
+  const body=await response.json();
+  return reply({...body,collectionBasket:route.searchParams.has('market')?seasonal:baseline});
+ };
+ const run=await runBlizzardCollection({...opts(fixture),fetchFn});
+ assert.equal(run.summary.complete,true);
+ assert.deepEqual(fixture.saved.items.map(i=>i.id),[7,8,2604]);
+ assert.equal(fixture.saved.basketVersion,seasonal.version);
+ assert.equal(fixture.external,2);
+});
+
 test('a changed basket invalidates conditional cache validators and recomputes all items',async()=>{
  const cache={basketVersion:'old-basket',feeds:['auction','commodity'].map(kind=>({kind,at,sha256:'a'.repeat(64),url:apiUrl(market,kind)})),items:[]};
  const f=transport({cache}),r=await runBlizzardCollection(opts(f));assert.equal(r.summary.complete,true);assert.equal(f.saved.items.length,2);
