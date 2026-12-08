@@ -206,6 +206,7 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
    const step=name=>{stage=name;stageStarted=now();};
    try{
     const prior=await configWithFallback('/api/blizzard/config?market='+encodeURIComponent(market.id),context,log);
+    const collectionBasket=prior.collectionBasket??config.collectionBasket;
     const scoped=prior.cookingPilot;
     const marketIds=scoped?.itemIds??ids;
     if(scoped){
@@ -213,8 +214,8 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
         !ids.every(id=>marketIds.includes(id)))throw new CollectionError('invalid_published_basket');
      activeVersion=scoped.basketVersion;
     }
-    if(config.collectionBasket && (!scoped || activeVersion!==config.collectionBasket.version ||
-       marketIds.length!==config.collectionBasket.itemCount))throw new CollectionError('invalid_published_basket');
+    if(collectionBasket && (!scoped || activeVersion!==collectionBasket.version ||
+       marketIds.length!==collectionBasket.itemCount))throw new CollectionError('invalid_published_basket');
     // A new basket must be recomputed from full source documents even when
     // the provider snapshot is unchanged; old per-item summaries are partial.
     let pending=pendingUploads.get(market.id);
@@ -229,8 +230,8 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
      const items=composeItems(marketIds,feeds),retrievedAt=now();
      const payload={schemaVersion:1,market:market.id,houseId:market.houseId,region:market.region,namespace:market.namespace,basketVersion:activeVersion,retrievedAt,feeds:feeds.map(x=>x.meta),items};
      let upload=null;
-     if(config.collectionBasket?.categories){
-      try{upload=buildCategoryLots(config.collectionBasket,payload);}
+     if(collectionBasket?.categories){
+      try{upload=buildCategoryLots(collectionBasket,payload);}
       catch(error){throw new CollectionError(error.message);}
      }
      pending={payload,feeds,upload};
@@ -287,8 +288,8 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     if(read.market!==market.id||String(read.provider).toLowerCase()!=='blizzard'||!Array.isArray(read.states)||read.states.length!==marketIds.length||new Set(read.states.map(x=>x.id)).size!==marketIds.length||marketIds.some(id=>!read.states.some(x=>x.id===id)))throw new CollectionError('persisted_basket_verification_failed');
     if(upload){
      const stored=new Map((read.collection?.categories??[]).map(({id,itemCount})=>[id,itemCount]));
-     if(stored.size!==config.collectionBasket.categories.length||
-        config.collectionBasket.categories.some(group=>stored.get(group.id)!==group.itemIds.length))
+     if(stored.size!==collectionBasket.categories.length||
+        collectionBasket.categories.some(group=>stored.get(group.id)!==group.itemIds.length))
       throw new CollectionError('persisted_category_verification_failed');
     }
     const checked=read.collection?.lastCheckedAt??read.calculatedAt??read.retrievedAt;
