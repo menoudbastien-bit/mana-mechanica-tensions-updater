@@ -17,13 +17,14 @@ export function hourlyBatches() {
   });
 }
 
+// Both clocks share one UTC window, including launches after midnight.
+export const currentSlot = timestamp => Math.floor((timestamp - 17 * minute) / hour) * hour;
+
 export async function runHourlyBatches(options, {
   collect = runBlizzardCollection, now = Date.now, sleep = wait
 } = {}) {
   const {log = () => {}} = options;
-  // The one scheduled wake-up is :17. A queued run starting just after
-  // midnight must still drain the elapsed phases of the preceding hour.
-  const slotStart = Math.floor((now() - 17 * minute) / hour) * hour;
+  const slotStart = options.slotStart ?? currentSlot(now());
   const tasks = [];
   let writer = Promise.resolve();
 
@@ -68,13 +69,16 @@ export async function runHourlyBatches(options, {
     })());
   }
 
-  for (const batch of hourlyBatches()) enqueue(batch, batch.ids, slotStart + batch.start * minute);
+  for (const batch of hourlyBatches()) {
+    const ids = batch.ids.filter(id => !options.include || options.include.has(id));
+    if (ids.length) enqueue(batch, ids, slotStart + batch.start * minute);
+  }
   const outcomes = [];
   // A collection may discover a later source deadline during its first pass.
   for (let i = 0; i < tasks.length; i++) outcomes.push(await tasks[i]);
   const servers = [...new Set(outcomes.flatMap(row => row.persistent))].sort();
   const complete = outcomes.every(row => row.summary.complete);
-  const alert = servers.length >= 2 || outcomes.every(row => row.blocked);
+  const alert = servers.length >= 2 || (outcomes.length > 0 && outcomes.every(row => row.blocked));
   log({slotStart, complete, alert, persistentServers: servers});
   return {alert, summary: {complete}};
 }

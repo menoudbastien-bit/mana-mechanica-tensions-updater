@@ -1,4 +1,6 @@
 // Server access travels only over hidden stdin, never argv or credential files.
+import {appendFileSync} from 'node:fs';
+import {runGuardedHour} from './hourly-guard.mjs';
 import {createInterface} from 'node:readline';
 import {once} from 'node:events';
 import {spawnSync} from 'node:child_process';
@@ -18,11 +20,22 @@ try{
  const options={applicationToken,siteAccessToken:process.argv.includes('--with-sites-access')?config.siteAccessToken:undefined,only:process.argv.find(x=>x.startsWith('--only='))?.slice(7),force:process.argv.includes('--force'),log:row=>console.log(JSON.stringify(row))};
  const hourly=process.argv.includes('--hourly-batches');
  const scheduled=hourly || process.argv.includes('--scheduled-retries');
- const collect=hourly?runHourlyBatches:scheduled?collectWithRetries:runBlizzardCollection;
+ const guarded=hourly && !options.only && !options.force;
+ const collect=guarded?runGuardedHour:hourly?runHourlyBatches:scheduled?collectWithRetries:runBlizzardCollection;
  let result=await collect(options);
  if(result.summary.complete&&result.nextCheckAt&&process.argv.includes('--follow-near-deadline')&&!options.force){
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,result.nextCheckAt-Date.now())));
   result=await collect(options);
+ }
+ if(guarded){
+  const {verified,expected,missing,oldSource,overdue}=result.report;
+  if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'ran='+result.ran+'\n');
+  if(process.env.GITHUB_STEP_SUMMARY)appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+   '### Blizzard · '+new Date(result.report.slotStart).toISOString()+'\n'+
+   (result.ran?'Contrôle après collecte':'Créneau déjà contrôlé')+' · '+verified+'/'+expected+' marchés vérifiés.\n\n'+
+   'Contrôles manquants ou panier différent · '+(missing.join(', ')||'aucun')+'\n\n'+
+   'Source de plus de 90 min ou inconnue · '+(oldSource.join(', ')||'aucune')+'\n');
+  if(missing.length||oldSource.length||overdue.length)console.log('::warning::Blizzard '+verified+'/'+expected+' checked, '+overdue.length+' overdue checks, '+oldSource.length+' stale or unknown source times.');
  }
  if(scheduled?result.alert:!result.summary.complete)process.exitCode=1;
 }catch(error){const e=error instanceof CollectionError?error:new CollectionError('unexpected');console.error(JSON.stringify({complete:false,code:e.code,status:e.status??null}));process.exitCode=1;}

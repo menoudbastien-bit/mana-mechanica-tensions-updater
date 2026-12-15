@@ -1,5 +1,21 @@
 # Surveillance horaire Blizzard — Mana Mechanica
 
+## Départs manquants et contrôle indépendant du 15 décembre 2026
+
+Le workflow est actif. Entre les exécutions 399 et 400, GitHub a enregistré plus de 21 heures sans créer de nouveau départ. Chaque exécution a relu les 36 maisons. Un résultat vert isolé ne suffit donc pas pour établir la couverture horaire.
+
+Les départs de la minute 17 et de la minute 41 suivent la même file sans annulation de la collecte en cours. Les phases habituelles, les reprises ciblées, les délais Blizzard et le contrôle des reçus restent en vigueur. Un envoi de code sur main exécute les tests seuls. Un retard après minuit reste rattaché au créneau précédent jusqu’à la minute 17 UTC. Aucune heure passée ne reçoit un prix actuel.
+
+### Contrôle ChatGPT
+
+À la minute 27, vérifier les exécutions de tensions.yml sur GitHub, y compris les départs encore en file, et les reçus publics si disponibles. Prendre le créneau UTC ouvert à la minute 17. Si un cycle actif couvre le créneau ou si ses 36 reçus sont complets, ne rien publier. Sinon un seul signal de secours est autorisé par créneau. Sur la branche mm-hourly-clock uniquement, remplacer clock/slot.utc avec le SHA du fichier lu, par l’heure UTC du début de créneau, au format AAAA-MM-JJTHH:00:00Z suivi d’un saut de ligne. Ne jamais écraser un signal égal ou plus récent. Ne pas relancer après une réponse incertaine sans vérifier la branche et le workflow. Aucun prix ni identifiant d’accès dans le commit. La valeur probe suivie d’un saut de ligne sert uniquement au diagnostic en lecture seule.
+
+Le workflow lit le fichier de signal séparément et exécute le code de main. Il rejette les signaux hors créneau. La branche ne doit jamais être fusionnée dans main. Lors d’un futur changement du workflow, vérifier sa compatibilité avec le déclencheur de cette branche. La suspension de la tâche ChatGPT arrête les signaux externes. Les deux programmations GitHub restent autonomes.
+
+### Preuve de couverture
+
+Le relevé du site identifie le marché physique, le panier attendu par version et nombre, le dernier contrôle réussi et la date source. Le contrôle initial écarte les maisons déjà vérifiées depuis leur phase. Le contrôle final distingue les absences, les versions incorrectes et les données source de plus de 90 minutes. Une réponse 304 confirme un contrôle et garde la date Blizzard. Un cycle sans aucune maison confirmée est signalé comme échec. Une lecture publique impossible suspend ce départ et laisse le secours reprendre. Aucun droit, secret, mécanisme d’archive ou historique de prix supplémentaire n’est nécessaire.
+
 ## Décisions du 1er décembre 2026 pour le pilote horaire
 
 **Statut : protocole adopté, mise en service à vérifier séparément.** La cible garde les 36 marchés, leurs factions et rulesets, le panier versionné (674 objets à cette date) et l’historique existant. R2 conserve les captures en attente. D1 reçoit les observations par lots puis les rend disponibles après vérification. Un seul classeur de suivi MANA CORE rend la progression visible. Les descriptions datées plus bas documentent le fonctionnement antérieur.

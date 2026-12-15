@@ -1,36 +1,60 @@
-# Wake ahead of the first phase; the runner handles all six batches and targeted retries.
+# Normal and fallback wake-ups share one writer. Main pushes only test.
 name: Collect Mana Mechanica auction data
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, mm-hourly-clock]
     paths:
+      - 'clock/slot.utc'
       - '.github/workflows/tensions.yml'
       - '.github/workflows/darkmoon-depth.yml'
       - 'scripts/blizzard/**'
       - 'lib/blizzard/**'
       - 'tests/blizzard-collector.mjs'
       - 'tests/blizzard-listing-metrics.mjs'
+      - 'tests/blizzard-hourly-guard.mjs'
   schedule:
     - cron: '17 * * * *'
+    - cron: '41 * * * *'
 permissions:
   contents: read
 concurrency:
-  group: mana-mechanica-tensions
+  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'mana-mechanica-tests' || 'mana-mechanica-tensions' }}
   cancel-in-progress: false
 jobs:
   update:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    outputs:
+      ran: ${{ steps.collect.outputs.ran }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref == 'refs/heads/mm-hourly-clock' && 'main' || github.sha }}
+          persist-credentials: false
+      - name: Read UTC signal only
+        if: github.ref == 'refs/heads/mm-hourly-clock' && github.event_name == 'push' && !github.event.created
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: .clock-source
+          sparse-checkout: clock/slot.utc
+          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
           package-manager-cache: false
       - name: Verify source identity and calculations
-        run: node --test tests/blizzard-collector.mjs tests/blizzard-listing-metrics.mjs
+        run: node --test tests/blizzard-collector.mjs tests/blizzard-listing-metrics.mjs tests/blizzard-hourly-guard.mjs
+      - name: Check trigger and UTC slot without credentials
+        id: trigger
+        env:
+          MM_CREATED: ${{ github.event.created }}
+        run: node scripts/blizzard/check-trigger.mjs
       - name: Collect due Blizzard houses and verify stored readback
+        id: collect
+        if: steps.trigger.outputs.collect == 'true'
         env:
           MM_TENSIONS_APPLICATION_TOKEN: ${{ secrets.MM_TENSIONS_APPLICATION_TOKEN }}
         shell: bash
@@ -40,13 +64,13 @@ jobs:
 
   darkmoon:
     needs: update
-    if: ${{ !cancelled() && github.event_name != 'push' }}
+    if: ${{ !cancelled() && needs.update.outputs.ran == 'true' }}
     permissions: {}
     uses: ./.github/workflows/darkmoon-depth.yml
 
   analyze-pilot:
     needs: [update, darkmoon]
-    if: ${{ !cancelled() && github.event_name != 'push' }}
+    if: ${{ !cancelled() && needs.update.outputs.ran == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

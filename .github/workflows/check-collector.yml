@@ -18,4 +18,4 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - run: node --test tests/blizzard-collector.mjs tests/blizzard-listing-metrics.mjs
+      - run: node --test tests/blizzard-collector.mjs tests/blizzard-listing-metrics.mjs tests/blizzard-hourly-guard.mjs

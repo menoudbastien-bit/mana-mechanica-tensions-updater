@@ -2,10 +2,10 @@
 
 ## Prix : API Blizzard directe
 
-Le [workflow Blizzard](.github/workflows/tensions.yml) lance un cycle horaire à la minute 17 UTC. Le collecteur vise six départs par heure pour les 36 maisons disponibles : Europe à :24 et :28, Amériques à :32 et :36, Corée à :43 et Taïwan à :48. Chaque maison utilise tout le panier publié (674 objets au 28 novembre 2026). Les reprises à 15 minutes libèrent le collecteur pour les autres lots. Un bilan commun aux six lots détermine l’alerte. GitHub peut retarder un départ. La couverture se vérifie dans les archives par heure source.
+Le [workflow Blizzard](.github/workflows/tensions.yml) demande un départ à chaque heure à la minute 17 UTC et une vérification de secours à la minute 41. Le contrôle indépendant de ChatGPT peut envoyer le créneau UTC sur la branche dédiée si le départ manque. Le collecteur vise six départs par heure pour les 36 maisons disponibles : Europe à :24 et :28, Amériques à :32 et :36, Corée à :43 et Taïwan à :48. Chaque maison utilise son panier publié. Depuis la v215, Europe JcE Alliance attend 1 186 identifiants, les autres maisons EU et US 900, la Corée et Taïwan 896. Les reprises à 15 minutes libèrent le collecteur pour les autres lots. Un bilan commun aux six lots détermine l’alerte. GitHub peut retarder un départ. La couverture se vérifie dans les archives par heure source.
 
 - Exécution : `node scripts/blizzard/update-watchlist.mjs --stdin`, accès par stdin protégé.
-- Vérifications : `node --test tests/blizzard-collector.mjs tests/blizzard-listing-metrics.mjs`.
+- Vérifications : `node --test tests/blizzard-collector.mjs tests/blizzard-listing-metrics.mjs tests/blizzard-hourly-guard.mjs`.
 - [Protocole Blizzard horaire](docs/blizzard-hourly-protocol.md).
 
 Les secrets Blizzard restent dans Sites. Le runner utilise le secret applicatif GitHub existant pour obtenir un jeton éphémère par le broker authentifié. Aucun secret dans les fichiers, arguments ou sorties. Les grands JSON sont traités en mémoire ; seuls les résultats bornés du panier sont archivés.
@@ -29,7 +29,7 @@ Les nouvelles données Blizzard suivent leur fenêtre de conservation propre ; e
 
 ## Exécutions et maintenance
 
-Les deux workflows ci-dessus sont les seuls workflows actifs. Les anciens scripts AHledger appelant `/api/tensions/refresh` ont été retirés ; ils restent récupérables dans l’historique Git. Aucun lecteur d’archives ni relevé n’a été supprimé.
+La vérification des contributions et les envois de code sur main exécutent les tests sans ouvrir le collecteur. Les anciens scripts AHledger appelant `/api/tensions/refresh` ont été retirés ; ils restent récupérables dans l’historique Git. Aucun lecteur d’archives ni relevé n’a été supprimé.
 
 Un échec réel reste un échec et conserve les valeurs précédentes avec leur date. [Diagnostic des notifications d’échec](docs/automation-cleanup-20261122.md). Les réglages de messagerie et de notification ne sont pas modifiés.
 
