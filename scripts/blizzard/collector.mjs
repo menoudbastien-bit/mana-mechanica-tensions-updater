@@ -121,7 +121,10 @@ async function commitWithShortRetries({commit,readReceipt,uploadId,market,log,no
  }
 }
 
-async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sleep}){
+// One normal UTC slot, one house, no source requests or persistence for the probe.
+const probeSlot=Date.parse('2026-12-17T22:00:00Z');
+let probeUsed=false;
+async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sleep,qualifying}){
  const url=apiUrl(market,kind),previous=cachedFeed(cache,kind,ids);
  const headers={Authorization:'Bearer '+token,'Cache-Control':'no-cache',Accept:'application/json'};
  if(previous?.meta.etag)headers['If-None-Match']=previous.meta.etag;
@@ -152,8 +155,15 @@ async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sl
   const code=error instanceof ListingMetricsError?error.code:'listing_metrics_error';
   throw new CollectionError(code,response.status,kind);
  }
+ // Temporary EU 111 qualification, separately computed and never in the upload.
+ let probe;
+ if(qualifying&&response.status===200&&!response.headers.has('content-range')&&
+    market.id==='forever.normal.alliance.eu'&&ids.length===1186&&
+    receivedAt>=probeSlot+24*60000&&receivedAt<probeSlot+HOUR){
+  try{probe=(await import('./ultimate-probe.mjs')).sample(rows,kind);}catch{}
+ }
  body=null;
- return {meta:{kind,status:200,at,retrievedAt:receivedAt,url,sha256,etag:response.headers.get('etag'),cacheControl:response.headers.get('cache-control'),date:response.headers.get('date'),age:response.headers.get('age'),expires:response.headers.get('expires'),sourceTimeHeader:response.headers.get('last-modified')},metrics};
+ return {...(probe?{probe}:{}),meta:{kind,status:200,at,retrievedAt:receivedAt,url,sha256,etag:response.headers.get('etag'),cacheControl:response.headers.get('cache-control'),date:response.headers.get('date'),age:response.headers.get('age'),expires:response.headers.get('expires'),sourceTimeHeader:response.headers.get('last-modified')},metrics};
 }
 export async function runBlizzardCollection({applicationToken,siteAccessToken,fetchFn=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},only,scope,slotStart,retryMarkets,force=false,pendingUploads=new Map(),shortRetries={remaining:4},jitter=Math.random}={}){
  if(typeof applicationToken!=='string'||!/^[a-f0-9]{64}$/.test(applicationToken))throw new CollectionError('invalid_application_access');
@@ -226,7 +236,15 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     if(!pending){
      step('download');
      const cache=prior.cache?.basketVersion===activeVersion?prior.cache:null,feeds=[];
-     for(const kind of ['auction','commodity'])feeds.push(await downloadFeed(market,kind,{fetchFn,token,cache,ids:marketIds,depthIds:config.cookingIngredientIds??[],now,sleep}));
+     const qualifying=market.id==='forever.normal.alliance.eu'&&market.houseId===111&&
+       slotStart===probeSlot&&scope?.has(market.id)&&!force&&!retryMarkets&&!only&&!probeUsed&&
+       checkedAt>=probeSlot+24*60000&&checkedAt<probeSlot+HOUR&&
+       (status.get(market.id)?.lastCheckedAt??0)<probeSlot+24*60000&&
+       process.env.GITHUB_RUN_ATTEMPT==='1'&&
+       ((process.env.GITHUB_EVENT_NAME==='schedule'&&process.env.GITHUB_REF==='refs/heads/main')||
+        (process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_REF==='refs/heads/mm-hourly-clock'));
+     if(qualifying)probeUsed=true;
+     for(const kind of ['auction','commodity'])feeds.push(await downloadFeed(market,kind,{fetchFn,token,cache,ids:marketIds,depthIds:config.cookingIngredientIds??[],now,sleep,qualifying}));
      const items=composeItems(marketIds,feeds),retrievedAt=now();
      const payload={schemaVersion:1,market:market.id,houseId:market.houseId,region:market.region,namespace:market.namespace,basketVersion:activeVersion,retrievedAt,feeds:feeds.map(x=>x.meta),items};
      let upload=null;
@@ -234,7 +252,7 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
       try{upload=buildCategoryLots(collectionBasket,payload);}
       catch(error){throw new CollectionError(error.message);}
      }
-     pending={payload,feeds,upload};
+     pending={payload,feeds,upload,...(qualifying?{qualifying:true}:{})};
      if(upload)pendingUploads.set(market.id,pending);
     }
     const {payload,feeds,upload}=pending;
@@ -305,6 +323,14 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
      }
     }
     const r={market:market.id,physicalKey:market.physicalKey,region:market.region,ruleset:market.ruleset,faction:market.faction,provider:'Blizzard',mappingStatus:market.mappingStatus,evidenceStatus:market.evidenceStatus,verifiedReadback:true,...(config.collectionArchive?{archiveSaved:upload?.archived===true}:{}),...(confirmedAfterError?{confirmedAfterError:true}:{}),basketVersion:activeVersion,expectedItems:marketIds.length,...(upload?{categoryLots:upload.lots.length,categoryCount:new Set(upload.lots.map(lot=>lot.category)).size}:{}),pricedItems:items.filter(x=>x.status==='OK').length,unpricedListings:items.filter(x=>x.status==='SANS_PRIX').length,notListed:items.filter(x=>x.warnings.includes('not_listed_in_snapshot')).length,crossFeedConflicts:items.filter(x=>x.warnings.includes('cross_feed_overlap')).length,untrackedConflictFeeds:feeds.filter(f=>f.metrics.ignoredUntrackedConflict).map(f=>f.meta.kind),sourceTimes:feeds.map(x=>({kind:x.meta.kind,at:x.meta.at,status:x.meta.status})),sameSourceTime:feeds[0].meta.at===feeds[1].meta.at,newSnapshot:saved.unchanged!==true,newScans:saved.newScans??null,unchanged:saved.unchanged===true};results.push(r);log(r);
+    // Legacy receipt and archive operations have already completed. Diagnostics
+    // cannot enter the retry / failure path. Only counts and hashes are logged.
+    if(pending.qualifying&&market.id==='forever.normal.alliance.eu'&&slotStart===probeSlot&&now()<probeSlot+HOUR){
+     try{
+      const {report}=(await import('./ultimate-probe.mjs')).qualify(payload,feeds,read,composeItems,now());
+      log(report);
+     }catch{try{log({stage:'ultimate_eu111_qualification',market:market.id,skipped:true});}catch{}}
+    }
    }catch(error){
     const e=error instanceof CollectionError?error:new CollectionError('unexpected_collection_error');
     const upload=pendingUploads.get(market.id)?.upload;
