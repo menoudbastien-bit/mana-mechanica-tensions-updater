@@ -70,7 +70,8 @@ jobs:
 
   analyze-pilot:
     needs: [update, darkmoon]
-    if: ${{ !cancelled() && needs.update.outputs.ran == 'true' }}
+    # Owner pause. Remove only the false guard after explicit approval.
+    if: ${{ false && !cancelled() && needs.update.outputs.ran == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
