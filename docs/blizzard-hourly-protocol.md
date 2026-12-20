@@ -1,5 +1,14 @@
 # Surveillance horaire Blizzard — Mana Mechanica
 
+## Collecte de Mana Ultimate public depuis le 20 décembre 2026
+
+Quand `collectionScope` vaut `ultimate-eu-us-v1`, le résultat attendu correspond à **24 marchés**. L’Europe et l’Amérique comptent chacune douze maisons. Les autres régions et traitements annexes sont suspendus. Les exemples de 36 maisons plus bas décrivent le service antérieur.
+
+- Les deux groupes européens partent aux minutes 24 et 28 de l’heure UTC. Les deux groupes américains partent aux minutes 34 et 36, après la publication de la première source américaine.
+- Contrôler les 24 reçus de sauvegarde `archive_verified`, les 24 confirmations de lecture SQL, les heures des deux flux et le bilan `hourly_close`. Suivre la version et la taille de panier annoncées dans la configuration de chaque marché. Une réponse sans modification conserve l’heure de source d’origine.
+- Les nouveaux objets R2 sont compressés en gzip. Le SHA-256 et la taille du contenu portent sur le JSON original. Contrôler l’empreinte du fichier compressé et décompresser avant de comparer le contenu aux reçus. Les objets JSON plus anciens restent lisibles.
+- Consulter `storage_maintenance`. À partir de 5,5 milliards d’octets occupés, `archiveDue` indique qu’il faut organiser un nouvel archivage privé sur Drive. La collecte ne supprime aucun historique de sa propre initiative. Pour chaque groupe, conserver au minimum les dernières 72 heures, les dernières cotations valides et les lignes épinglées. Avant tout retrait, relire l’archive privée, contrôler son contenu et la restaurer dans une base isolée. Un panier en attente doit également être confirmé dans D1.
+
 ## Départs manquants et contrôle indépendant du 15 décembre 2026
 
 Le workflow est actif. Entre les exécutions 399 et 400, GitHub a enregistré plus de 21 heures sans créer de nouveau départ. Chaque exécution a relu les 36 maisons. Un résultat vert isolé ne suffit donc pas pour établir la couverture horaire.
@@ -8,7 +17,7 @@ Les départs de la minute 17 et de la minute 41 suivent la même file sans annul
 
 ### Contrôle ChatGPT
 
-À la minute 27, vérifier les exécutions de tensions.yml sur GitHub, y compris les départs encore en file, et les reçus publics si disponibles. Prendre le créneau UTC ouvert à la minute 17. Si un cycle actif couvre le créneau ou si ses 36 reçus sont complets, ne rien publier. Sinon un seul signal de secours est autorisé par créneau. Sur la branche mm-hourly-clock uniquement, remplacer clock/slot.utc avec le SHA du fichier lu, par l’heure UTC du début de créneau, au format AAAA-MM-JJTHH:00:00Z suivi d’un saut de ligne. Ne jamais écraser un signal égal ou plus récent. Ne pas relancer après une réponse incertaine sans vérifier la branche et le workflow. Aucun prix ni identifiant d’accès dans le commit. La valeur probe suivie d’un saut de ligne sert uniquement au diagnostic en lecture seule.
+À la minute 27, vérifier les exécutions de tensions.yml sur GitHub, y compris les départs encore en file, et les reçus publics si disponibles. Prendre le créneau UTC ouvert à la minute 17. Si un cycle actif couvre le créneau ou si tous les reçus attendus sont complets (24 sur le périmètre Ultimate Europe et Amérique), ne rien publier. Sinon un seul signal de secours est autorisé par créneau. Sur la branche mm-hourly-clock uniquement, remplacer clock/slot.utc avec le SHA du fichier lu, par l’heure UTC du début de créneau, au format AAAA-MM-JJTHH:00:00Z suivi d’un saut de ligne. Ne jamais écraser un signal égal ou plus récent. Ne pas relancer après une réponse incertaine sans vérifier la branche et le workflow. Aucun prix ni identifiant d’accès dans le commit. La valeur probe suivie d’un saut de ligne sert uniquement au diagnostic en lecture seule.
 
 Le workflow lit le fichier de signal séparément et exécute le code de main. Il rejette les signaux hors créneau. La branche ne doit jamais être fusionnée dans main. Lors d’un futur changement du workflow, vérifier sa compatibilité avec le déclencheur de cette branche. La suspension de la tâche ChatGPT arrête les signaux externes. Les deux programmations GitHub restent autonomes.
 
