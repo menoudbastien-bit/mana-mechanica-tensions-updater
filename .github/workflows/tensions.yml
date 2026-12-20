@@ -64,7 +64,8 @@ jobs:
 
   darkmoon:
     needs: update
-    if: ${{ !cancelled() && needs.update.outputs.ran == 'true' }}
+    # Suspend the independent Darkmoon archive during public storage recovery.
+    if: ${{ false && !cancelled() && needs.update.outputs.ran == 'true' }}
     permissions: {}
     uses: ./.github/workflows/darkmoon-depth.yml
 
