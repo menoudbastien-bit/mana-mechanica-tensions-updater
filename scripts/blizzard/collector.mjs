@@ -250,20 +250,25 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
        const backup=await siteJson('/api/blizzard/archive',{...context,method:'POST',body:{...payload,action:'save',uploadId}});
        if(backup.archived!==true)throw new CollectionError('archive_not_confirmed');
        upload.archived=true;
+       if(backup.receipt?.verified===true){
+        const {digest,bytes,items,auctionAt,commodityAt,uploaded}=backup.receipt;
+        log({market:market.id,stage:'archive_verified',uploadId,digest,bytes,items,auctionAt,commodityAt,uploaded});
+       }
       }catch(error){
        if(error?.status!==503&&error?.code!=='site_transport')throw error;
        log({market:market.id,stage,archivePending:true,durationMs:now()-stageStarted,...technicalDetails(error)});
       }
      }
-     step('stage');
+     const direct=config.commitMode==='validated-basket-v1';
+     if(!direct)step('stage');
      const stageHeader={schemaVersion:header.schemaVersion,market:header.market,basketVersion:header.basketVersion};
-     for(const [index,lot] of lots.entries()){
+     for(const [index,lot] of (direct?[]:lots).entries()){
       if(staged.has(index))continue;
       await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:{...stageHeader,action:'stage',uploadId,...lot}});
       staged.add(index);
      }
      step('commit');
-     const commit=()=>siteJson('/api/blizzard/ingest',{...context,method:'POST',body:{...header,action:'commit',uploadId,archived:upload.archived===true}});
+     const commit=()=>siteJson('/api/blizzard/ingest',{...context,method:'POST',body:direct?{...payload,uploadId}:{...header,action:'commit',uploadId,archived:upload.archived===true}});
      if(config.collectionArchive){
       ({saved,read,confirmedAfterError}=await commitWithShortRetries({commit,readReceipt,uploadId,market:market.id,log,now,sleep,jitter,budget:shortRetries}));
      }else saved=await commit();
@@ -299,6 +304,7 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
      step('archive_replay');
      try{
       const replay=await siteJson('/api/blizzard/archive',{...context,method:'POST',body:{action:'replay',market:market.id}});
+      if(replay.maintenance)log({market:market.id,stage:'storage_maintenance',...replay.maintenance});
       if(replay.replayed||replay.expired)log({market:market.id,stage,replayed:replay.replayed,inserted:replay.inserted,expired:replay.expired,durationMs:now()-stageStarted});
      }catch(error){
       log({market:market.id,stage,archivePending:true,durationMs:now()-stageStarted,...technicalDetails(error)});
