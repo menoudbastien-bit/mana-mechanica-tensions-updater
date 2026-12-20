@@ -5,7 +5,8 @@ import {collectWithRetries} from './retry-watchlist.mjs';
 
 const minute = 60_000;
 const hour = 60 * minute;
-const phases = {eu: [24, 28], us: [32, 36], kr: [43], tw: [48]};
+// US normal auctions are published around :32:27. Start after the source has rolled over.
+const phases = {eu: [24, 28], us: [34, 36], kr: [43], tw: [48]};
 
 export function hourlyBatches() {
   return Object.entries(phases).flatMap(([region, minutes]) => {

@@ -242,7 +242,7 @@ const {hourlyBatches, runHourlyBatches} = await import('../scripts/blizzard/hour
 
 test('hourly phases cover each available physical house once with normal Alliance EU first', () => {
   const batches = hourlyBatches();
-  assert.deepEqual(batches.map(b => b.start), [24,28,32,36,43,48]);
+  assert.deepEqual(batches.map(b => b.start), [24,28,34,36,43,48]);
   assert.deepEqual(batches.map(b => b.ids.length), [6,6,6,6,6,6]);
   assert.equal(batches[0].ids[0], 'forever.normal.alliance.eu');
   assert.deepEqual(batches.flatMap(b => b.ids).sort(), collectibleMarkets.map(m => m.id).sort());
@@ -281,7 +281,7 @@ test('retries wait fifteen minutes without blocking later phases; final alert co
   const ids = ['forever.normal.alliance.eu','forever.pvp.horde.us'];
   const {calls, events, outcome} = await simulateHour(ids);
   assert.deepEqual(calls.filter(c => c.ids.includes(ids[0])).map(c => c.minute), [24,39,54]);
-  assert.deepEqual(calls.filter(c => c.ids.includes(ids[1])).map(c => c.minute), [32,47,62]);
+  assert.deepEqual(calls.filter(c => c.ids.includes(ids[1])).map(c => c.minute), [34,49,64]);
   assert.equal(calls.find(c => c.ids[0].endsWith('.tw')).minute, 48);
   assert.equal(outcome.alert, true);
   assert.equal(events.filter(e => e.alert === true).length, 1);
