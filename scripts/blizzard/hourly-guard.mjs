@@ -5,7 +5,7 @@ import {hourlyBatches, runHourlyBatches, currentSlot} from './hourly-batches.mjs
 
 const minute = 60_000;
 const maxAge = 90 * minute;
-const planned = hourlyBatches().flatMap(({start, ids}) =>
+const catalogue = hourlyBatches().flatMap(({start, ids}) =>
   ids.map(id => ({id, start, house: collectibleMarkets.find(m => m.id === id)})));
 
 // Read the version published for each house. A matching item count alone is
@@ -21,7 +21,12 @@ export function expectedBasket(config, market) {
 export function coverage(config, slotStart, now) {
   if (config?.provider !== 'Blizzard' || !Array.isArray(config.markets) ||
       !Array.isArray(config.collectionStatus)) throw new CollectionError('missing_schedule_status');
-  const live = config.markets.filter(m => m.available);
+  // Preserve source and identity checks for the 24 physical Ultimate houses.
+  const limited = config.collectionScope === 'ultimate-eu-us-v1';
+  const enabled = house => !limited || ['eu','us'].includes(house.region);
+  const planned = catalogue.filter(({house}) => enabled(house));
+  if (limited && planned.length !== 24) throw new CollectionError('schedule_registry_mismatch');
+  const live = config.markets.filter(m => m.available && enabled(m));
   const rows = new Map(config.collectionStatus.map(s => [s.market, s]));
   if (live.length !== planned.length || rows.size !== config.collectionStatus.length ||
       planned.some(({id,house}) => !live.some(m => m.id === id && m.physicalKey === house.physicalKey)))
