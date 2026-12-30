@@ -22,11 +22,26 @@ try{
  const scheduled=hourly || process.argv.includes('--scheduled-retries');
  const guarded=hourly && !options.only && !options.force;
  const collect=guarded?runGuardedHour:hourly?runHourlyBatches:scheduled?collectWithRetries:runBlizzardCollection;
+ // Independent, memory-only EU111 check. The clock checkout runs main as well.
+ const firstAffixSlot=Date.UTC(2026,11,30,20);
+ const env=process.env, clock=env.GITHUB_REF==='refs/heads/mm-hourly-clock' && env.GITHUB_EVENT_NAME==='push';
+ const scheduledMain=env.GITHUB_REF==='refs/heads/main' && env.GITHUB_EVENT_NAME==='schedule';
+ if(guarded && (scheduledMain||clock) && env.GITHUB_ACTIONS==='true' && env.GITHUB_RUN_ATTEMPT==='1' &&
+    env.GITHUB_REPOSITORY==='menoudbastien-bit/mana-mechanica-tensions-updater' && env.AFFIX_STOP!=='1' &&
+    firstAffixSlot && Date.now()>=firstAffixSlot && Date.now()<firstAffixSlot+7200000) try{
+  const {createAffixProbe}=await import('./affix-probe.mjs');
+  options.affixProbe=createAffixProbe({enabled:true,firstSlot:firstAffixSlot});
+ }catch{}
  let result=await collect(options);
  if(result.summary.complete&&result.nextCheckAt&&process.argv.includes('--follow-near-deadline')&&!options.force){
   await new Promise(resolve=>setTimeout(resolve,Math.max(0,result.nextCheckAt-Date.now())));
   result=await collect(options);
  }
+ if(options.affixProbe) try{
+  const slot=result.report?.slotStart, report=options.affixProbe.report(slot);
+  if(report.slot===slot) options.log({stage:'affix_memory_eu111',...report,
+    checkedMarkets:result.report.verified,expectedMarkets:result.report.expected});
+ }catch{}
  if(guarded){
   const {verified,expected,missing,oldSource,overdue}=result.report;
   if(process.env.GITHUB_OUTPUT)appendFileSync(process.env.GITHUB_OUTPUT,'ran='+result.ran+'\n');

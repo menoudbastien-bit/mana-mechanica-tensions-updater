@@ -121,7 +121,7 @@ async function commitWithShortRetries({commit,readReceipt,uploadId,market,log,no
  }
 }
 
-async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sleep}){
+async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sleep,probe}){
  const url=apiUrl(market,kind),previous=cachedFeed(cache,kind,ids);
  const headers={Authorization:'Bearer '+token,'Cache-Control':'no-cache',Accept:'application/json'};
  if(previous?.meta.etag)headers['If-None-Match']=previous.meta.etag;
@@ -135,6 +135,7 @@ async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sl
  }
  const receivedAt=now();
  if(response.status===304){
+  try { probe?.feed(kind,304); } catch {}
   if(!previous)throw new CollectionError('not_modified_without_cached_snapshot',304,kind);
   return {...previous,meta:{...previous.meta,status:304,retrievedAt:receivedAt}};
  }
@@ -146,6 +147,7 @@ async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sl
  let body;try{body=JSON.parse(text);}catch{throw new CollectionError('provider_invalid_json',response.status,kind);}
  const sha256=createHash('sha256').update(text).digest('hex');text=null;
  const rows=validateFeedDocument(body,market,kind,url);
+ try { probe?.feed(kind,response.status,at,receivedAt,body.auctions); } catch {}
  let metrics;
  try{metrics=summarizeWatchlistListings(rows,{kind,itemIds:ids,depthIds});}
  catch(error){
@@ -155,7 +157,7 @@ async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sl
  body=null;
  return {meta:{kind,status:200,at,retrievedAt:receivedAt,url,sha256,etag:response.headers.get('etag'),cacheControl:response.headers.get('cache-control'),date:response.headers.get('date'),age:response.headers.get('age'),expires:response.headers.get('expires'),sourceTimeHeader:response.headers.get('last-modified')},metrics};
 }
-export async function runBlizzardCollection({applicationToken,siteAccessToken,fetchFn=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},only,scope,slotStart,retryMarkets,force=false,pendingUploads=new Map(),shortRetries={remaining:4},jitter=Math.random}={}){
+export async function runBlizzardCollection({applicationToken,siteAccessToken,fetchFn=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},only,scope,slotStart,retryMarkets,force=false,pendingUploads=new Map(),shortRetries={remaining:4},jitter=Math.random,affixProbe=null}={}){
  if(typeof applicationToken!=='string'||!/^[a-f0-9]{64}$/.test(applicationToken))throw new CollectionError('invalid_application_access');
  const headers={Authorization:'Bearer '+applicationToken,...siteAccessToken?{'OAI-Sites-Authorization':'Bearer '+siteAccessToken}:{}};
  const context={fetchFn,headers};
@@ -202,6 +204,7 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
   for(const candidate of due){
    if(stop)break;
    const market=marketById(candidate.id);
+   let probe=null;
    let activeVersion=config.basketVersion,stage='market_config',stageStarted=now();
    const step=name=>{stage=name;stageStarted=now();};
    try{
@@ -225,8 +228,9 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
     }
     if(!pending){
      step('download');
+     try { probe=affixProbe?.begin(market,slotStart); } catch {}
      const cache=prior.cache?.basketVersion===activeVersion?prior.cache:null,feeds=[];
-     for(const kind of ['auction','commodity'])feeds.push(await downloadFeed(market,kind,{fetchFn,token,cache,ids:marketIds,depthIds:config.cookingIngredientIds??[],now,sleep}));
+     for(const kind of ['auction','commodity'])feeds.push(await downloadFeed(market,kind,{fetchFn,token,cache,ids:marketIds,depthIds:config.cookingIngredientIds??[],now,sleep,probe}));
      const items=composeItems(marketIds,feeds),retrievedAt=now();
      const payload={schemaVersion:1,market:market.id,houseId:market.houseId,region:market.region,namespace:market.namespace,basketVersion:activeVersion,retrievedAt,feeds:feeds.map(x=>x.meta),items};
      let upload=null;
@@ -310,8 +314,10 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
       log({market:market.id,stage,archivePending:true,durationMs:now()-stageStarted,...technicalDetails(error)});
      }
     }
+    try { probe?.finish((!config.collectionArchive || upload?.archived===true) && !feeds.some(f=>f.metrics.ignoredUntrackedConflict),feeds[0].metrics.basket); } catch {}
     const r={market:market.id,physicalKey:market.physicalKey,region:market.region,ruleset:market.ruleset,faction:market.faction,provider:'Blizzard',mappingStatus:market.mappingStatus,evidenceStatus:market.evidenceStatus,verifiedReadback:true,...(config.collectionArchive?{archiveSaved:upload?.archived===true}:{}),...(confirmedAfterError?{confirmedAfterError:true}:{}),basketVersion:activeVersion,expectedItems:marketIds.length,...(upload?{categoryLots:upload.lots.length,categoryCount:new Set(upload.lots.map(lot=>lot.category)).size}:{}),pricedItems:items.filter(x=>x.status==='OK').length,unpricedListings:items.filter(x=>x.status==='SANS_PRIX').length,notListed:items.filter(x=>x.warnings.includes('not_listed_in_snapshot')).length,crossFeedConflicts:items.filter(x=>x.warnings.includes('cross_feed_overlap')).length,untrackedConflictFeeds:feeds.filter(f=>f.metrics.ignoredUntrackedConflict).map(f=>f.meta.kind),sourceTimes:feeds.map(x=>({kind:x.meta.kind,at:x.meta.at,status:x.meta.status})),sameSourceTime:feeds[0].meta.at===feeds[1].meta.at,newSnapshot:saved.unchanged!==true,newScans:saved.newScans??null,unchanged:saved.unchanged===true};results.push(r);log(r);
    }catch(error){
+    try { probe?.finish(false); } catch {}
     const e=error instanceof CollectionError?error:new CollectionError('unexpected_collection_error');
     const upload=pendingUploads.get(market.id)?.upload;
     if(e.code==='incomplete_collection_upload')upload?.staged.clear();
