@@ -147,9 +147,11 @@ async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sl
  let body;try{body=JSON.parse(text);}catch{throw new CollectionError('provider_invalid_json',response.status,kind);}
  const sha256=createHash('sha256').update(text).digest('hex');text=null;
  const rows=validateFeedDocument(body,market,kind,url);
- try { probe?.feed(kind,response.status,at,receivedAt,body.auctions); } catch {}
+ const shared = probe && kind==='commodity';
+ if (!shared) try { probe?.feed(kind,response.status,at,receivedAt,body.auctions); } catch {}
  let metrics;
- try{metrics=summarizeWatchlistListings(rows,{kind,itemIds:ids,depthIds});}
+ try{metrics=summarizeWatchlistListings(rows,{kind,itemIds:ids,depthIds},
+   shared ? sourceItems=>probe.feed(kind,response.status,at,receivedAt,body.auctions,sourceItems) : undefined);}
  catch(error){
   const code=error instanceof ListingMetricsError?error.code:'listing_metrics_error';
   throw new CollectionError(code,response.status,kind);

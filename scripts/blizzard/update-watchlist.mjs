@@ -23,7 +23,7 @@ try{
  const guarded=hourly && !options.only && !options.force;
  const collect=guarded?runGuardedHour:hourly?runHourlyBatches:scheduled?collectWithRetries:runBlizzardCollection;
  // Independent, memory-only EU111 check. The clock checkout runs main as well.
- const firstAffixSlot=Date.UTC(2026,11,31,2);
+ const firstAffixSlot=Date.UTC(2026,11,31,11);
  const env=process.env, clock=env.GITHUB_REF==='refs/heads/mm-hourly-clock' && env.GITHUB_EVENT_NAME==='push';
  const scheduledMain=env.GITHUB_REF==='refs/heads/main' && env.GITHUB_EVENT_NAME==='schedule';
  if(guarded && (scheduledMain||clock) && env.GITHUB_ACTIONS==='true' && env.GITHUB_RUN_ATTEMPT==='1' &&

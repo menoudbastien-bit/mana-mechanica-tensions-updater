@@ -47,7 +47,7 @@ export function createAffixProbe({enabled=false, firstSlot}={}) {
         return !!reason;
       };
     }
-    function feed(kind,status,at,received,rows) {
+    function feed(kind,status,at,received,rows,sourceItems) {
       if (closed||reason) return;
       const check=meter(kind);
       let n=0;
@@ -59,6 +59,12 @@ export function createAffixProbe({enabled=false, firstSlot}={}) {
           return void(reason='outside_slot');
         if ((total+=rows.length)>512000) return void(reason='row_limit');
         feeds.set(kind,at);
+        if (kind==='commodity' && sourceItems instanceof Set) {
+          // All row identities have been checked by summarizeListings, including duplicates.
+          n=rows.length;
+          for (const id of eligible) if (sourceItems.has(id)) return void(reason='unexpected_commodity');
+          return;
+        }
         const seen=new Set();
         for (;n<rows.length;n++) {
           if (n && !(n%512) && check(n)) return;
