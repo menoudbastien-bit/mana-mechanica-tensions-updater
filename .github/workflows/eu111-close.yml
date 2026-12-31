@@ -1,0 +1,47 @@
+# EU111 transport only. No price, collector call, repository checkout or storage operation.
+name: EU111 closure identity
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  close:
+    if: >-
+      github.repository_id == '1450083297' && github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 && github.event_name == 'workflow_dispatch'
+    permissions:
+      id-token: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Confirm close identity without data
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto'
+          const e=process.env, role='close', target='https://mana-mechanica.com/api/internal/eu111-shadow'
+          const check=value=>{if(!value)throw Error('hold')}
+          async function run(){
+            if (Date.now() >= Date.parse('2026-12-31T09:54:00Z')) return 'closed'
+            check(e.GITHUB_RUN_ATTEMPT==='1' && e.GITHUB_REF==='refs/heads/main')
+            const body=JSON.stringify({protocol:'eu111-auth-v1', role, run:e.GITHUB_RUN_ID, sha:e.GITHUB_SHA})
+            const digest=createHash('sha256').update(body).digest('hex')
+            const u=new URL(e.ACTIONS_ID_TOKEN_REQUEST_URL)
+            check(u.protocol==='https:' && u.hostname.endsWith('.actions.githubusercontent.com') && !u.port && !u.username && !u.password)
+            u.searchParams.set('audience','urn:mana:eu111:auth-v1:'+role+':'+digest)
+            const opts={redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)}
+            const r=await fetch(u,{...opts,headers:{Authorization:'Bearer '+e.ACTIONS_ID_TOKEN_REQUEST_TOKEN}})
+            check(r.ok)
+            const {value}=await r.json()
+            check(typeof value==='string' && value.split('.').length===3)
+            const response=await fetch(target,{...opts,method:'POST',body,
+              headers:{'Content-Type':'application/json',Authorization:'Bearer '+value}})
+            if(response.status!==200)return 'hold_http_'+response.status
+            const v=await response.json()
+            check(v.authenticated===true && v.role===role && v.run===e.GITHUB_RUN_ID && v.sha===e.GITHUB_SHA)
+            check(v.canWrite===false && v.version===1 && v.opsA===0 && v.opsB===0 && v.d1===false)
+            check(v.receipt===digest)
+            return 'identity_verified writes_disabled receipt='+digest
+          }
+          try {console.log('EU111 '+role+' '+await run())}
+          catch {console.log('EU111 '+role+' identity_unverified no_retry')}
+          NODE
