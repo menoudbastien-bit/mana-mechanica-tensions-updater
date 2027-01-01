@@ -1,3 +1,4 @@
+import {collect,commitBody} from '../../lib/blizzard/favor-costs.mjs';
 import {buildCategoryLots} from './category-lots.mjs';
 import {createHash} from 'node:crypto';
 import {markets, marketById, REGION_CONFIG} from '../../lib/blizzard/markets.mjs';
@@ -149,15 +150,15 @@ async function downloadFeed(market,kind,{fetchFn,token,cache,ids,depthIds,now,sl
  const rows=validateFeedDocument(body,market,kind,url);
  const shared = probe && kind==='commodity';
  if (!shared) try { probe?.feed(kind,response.status,at,receivedAt,body.auctions); } catch {}
- let metrics;
- try{metrics=summarizeWatchlistListings(rows,{kind,itemIds:ids,depthIds},
+ let metrics; const lotCosts=new Map();
+ try{metrics=summarizeWatchlistListings(rows,{kind,itemIds:ids,depthIds,onLevels:(id,levels)=>collect(lotCosts,id,levels)},
    shared ? sourceItems=>probe.feed(kind,response.status,at,receivedAt,body.auctions,sourceItems) : undefined);}
  catch(error){
   const code=error instanceof ListingMetricsError?error.code:'listing_metrics_error';
   throw new CollectionError(code,response.status,kind);
  }
  body=null;
- return {meta:{kind,status:200,at,retrievedAt:receivedAt,url,sha256,etag:response.headers.get('etag'),cacheControl:response.headers.get('cache-control'),date:response.headers.get('date'),age:response.headers.get('age'),expires:response.headers.get('expires'),sourceTimeHeader:response.headers.get('last-modified')},metrics};
+ return {meta:{kind,status:200,at,retrievedAt:receivedAt,url,sha256,etag:response.headers.get('etag'),cacheControl:response.headers.get('cache-control'),date:response.headers.get('date'),age:response.headers.get('age'),expires:response.headers.get('expires'),sourceTimeHeader:response.headers.get('last-modified')},metrics,lotCosts};
 }
 export async function runBlizzardCollection({applicationToken,siteAccessToken,fetchFn=fetch,now=Date.now,sleep=ms=>new Promise(r=>setTimeout(r,ms)),log=()=>{},only,scope,slotStart,retryMarkets,force=false,pendingUploads=new Map(),shortRetries={remaining:4},jitter=Math.random,affixProbe=null}={}){
  if(typeof applicationToken!=='string'||!/^[a-f0-9]{64}$/.test(applicationToken))throw new CollectionError('invalid_application_access');
@@ -274,13 +275,13 @@ export async function runBlizzardCollection({applicationToken,siteAccessToken,fe
       staged.add(index);
      }
      step('commit');
-     const commit=()=>siteJson('/api/blizzard/ingest',{...context,method:'POST',body:direct?{...payload,uploadId}:{...header,action:'commit',uploadId,archived:upload.archived===true}});
+     const commit=()=>siteJson('/api/blizzard/ingest',{...context,method:'POST',body:commitBody(direct?{...payload,uploadId}:{...header,action:'commit',uploadId,archived:upload.archived===true},items,feeds)});
      if(config.collectionArchive){
       ({saved,read,confirmedAfterError}=await commitWithShortRetries({commit,readReceipt,uploadId,market:market.id,log,now,sleep,jitter,budget:shortRetries}));
      }else saved=await commit();
     }else{
      step('ingest');
-     saved=await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:payload});
+     saved=await siteJson('/api/blizzard/ingest',{...context,method:'POST',body:commitBody(payload,items,feeds)});
     }
     step('readback');
     if(!read){
